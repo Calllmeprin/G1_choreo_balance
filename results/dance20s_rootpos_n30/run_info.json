@@ -1,0 +1,31 @@
+{
+  "flags": {
+    "env": "G1WholeBodyTracking",
+    "motion": "/home/asus/g1_choreo_balance/motions/dance1_first20s.npz",
+    "checkpoints": [
+      [
+        "baseline",
+        "/home/asus/g1_choreo_balance/ckpt/dance20s_model_2999.pt"
+      ],
+      [
+        "rootpos",
+        "/home/asus/g1_choreo_balance/ckpt/dance20s_rootpos_model_2999.pt"
+      ]
+    ],
+    "push_scales": [
+      0.0,
+      0.5,
+      1.0,
+      1.5,
+      2.0,
+      3.0
+    ],
+    "nworld": 1,
+    "repeats": 30,
+    "episode_secs": 19.0,
+    "seed": 0,
+    "device": "cpu",
+    "impl": "cpp"
+  },
+  "wall_time_s": 4129.959134340286
+}

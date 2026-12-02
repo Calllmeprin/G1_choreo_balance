@@ -1,0 +1,22 @@
+{
+  "flags": {
+    "env": "G1WholeBodyTracking",
+    "motion": "/home/asus/g1_choreo_balance/motions/walk1_subject1.npz",
+    "checkpoints": [
+      [
+        "baseline",
+        "/home/asus/g1_choreo_balance/ckpt/model_2999.pt"
+      ]
+    ],
+    "push_scales": [
+      0.0
+    ],
+    "nworld": 1,
+    "repeats": 10,
+    "episode_secs": 5.0,
+    "seed": 0,
+    "device": "cpu",
+    "impl": "cpp"
+  },
+  "wall_time_s": 58.41624450683594
+}

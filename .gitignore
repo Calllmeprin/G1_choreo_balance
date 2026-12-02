@@ -1,0 +1,12 @@
+data/
+lafan1_data/
+*.csv
+*.npz
+*.pt
+logs/
+__pycache__/
+.venv/
+.pytest_cache/
+
+results/smoke/
+!results/**/results.csv

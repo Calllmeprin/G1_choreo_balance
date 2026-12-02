@@ -1,0 +1,35 @@
+{
+  "flags": {
+    "env": "G1WholeBodyTracking",
+    "motion": "motions/walk1_subject1.npz",
+    "checkpoints": [
+      [
+        "baseline",
+        "logs/baseline_walk/model_2999.pt"
+      ],
+      [
+        "rootpos",
+        "logs/walk_rootpos/model_2999.pt"
+      ],
+      [
+        "w1",
+        "logs/walk_w1/model_2999.pt"
+      ]
+    ],
+    "push_scales": [
+      0.0,
+      0.5,
+      1.0,
+      1.5,
+      2.0,
+      3.0
+    ],
+    "nworld": 16,
+    "repeats": 30,
+    "episode_secs": 10.0,
+    "seed": 0,
+    "device": "cuda:0",
+    "impl": "warp"
+  },
+  "wall_time_s": 1985.7013137340546
+}

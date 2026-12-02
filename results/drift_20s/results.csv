@@ -1,0 +1,2 @@
+label,checkpoint,motion,push_scale,seed,impl,n_episodes,survival_rate,survival_ci_low,survival_ci_high,mean_fail_time_s,episode_secs,action_rate,bench/err_anchor_pos,bench/err_anchor_rot,bench/err_body_pos,bench/err_joint_pos
+baseline,/home/asus/g1_choreo_balance/ckpt/model_2999.pt,walk1_subject1.npz,0.0,0,cpp,10,1.0,0.7224598312333834,1.0,nan,20.0,0.32515044730469256,0.1256474256515503,0.0569908581674099,0.0412762276828289,0.7895968556404114
