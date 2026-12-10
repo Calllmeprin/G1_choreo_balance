@@ -110,16 +110,6 @@ def main() -> int:
   onnx_ok = True
   try:
     loaded.runner.export_policy_to_onnx(args.out_dir, "policy.onnx")
-    # The organizers require ONE .onnx file. The torch exporter may write the
-    # weights to a side file (policy.onnx.data); fold them back into the graph.
-    import onnx  # pylint: disable=g-import-not-at-top
-    onnx_path = os.path.join(args.out_dir, "policy.onnx")
-    model = onnx.load(onnx_path, load_external_data=True)
-    onnx.save(model, onnx_path, save_as_external_data=False)
-    side = onnx_path + ".data"
-    if os.path.exists(side):
-      os.remove(side)
-    onnx.checker.check_model(onnx_path)
   except Exception as e:  # pylint: disable=broad-except
     onnx_ok = False
     print(f"[export] ONNX skipped: {e}", file=sys.stderr)
@@ -130,14 +120,17 @@ def main() -> int:
     onnx_path = os.path.join(args.out_dir, "policy.onnx")
     try:
       import onnx  # pylint: disable=g-import-not-at-top
-      model = onnx.load(onnx_path)
+      model = onnx.load(onnx_path, load_external_data=True)
       onnx.save_model(model, onnx_path, save_as_external_data=False)
       for f in os.listdir(args.out_dir):
         if f.startswith("policy.onnx") and f != "policy.onnx":
           os.remove(os.path.join(args.out_dir, f))
+      onnx.checker.check_model(onnx_path)
     except Exception as e:  # pylint: disable=broad-except
-      print(f"[export] could not embed ONNX weights ({e}); check with"
-            " tools/validate_onnx.py", file=sys.stderr)
+      onnx_ok = False
+      print(f"[export] could not embed ONNX weights ({e}); the export is NOT"
+            " a single file. Check with tools/validate_onnx.py",
+            file=sys.stderr)
 
   # --- 2) Parity: exported TorchScript vs training-time policy on real obs. ---
   jit = torch.jit.load(os.path.join(args.out_dir, "policy.pt"))
