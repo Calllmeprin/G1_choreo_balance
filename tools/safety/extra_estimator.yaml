@@ -1,0 +1,46 @@
+# Opt-in scenarios: observation noise + state-estimator errors (task b, 11 Dec).
+#   --config tools/safety/extra_estimator.yaml --scenarios se_linvel_bias_0p1,...
+# (with --config the default scenarios stay; pass --scenarios to run only these).
+# All optional (required: false): they print WARN, never fail the gate.
+#
+# Why: in sim base_lin_vel is a perfect velocimeter and motion_anchor_pos_b uses
+# the true torso position. On the robot both come from a state estimator
+# (IMU + leg odometry, or mocap): biased, drifting, lagging. These scenarios
+# measure how much error the policy tolerates. Keys (tools/safety/sim.py
+# _EstimatorError), each {obs term: value}:
+#   obs_bias         constant offset, random sign per element and seed
+#   obs_drift        random walk, std per sqrt(s)  (0.1 -> ~0.45 after 20 s)
+#   obs_scale_err    gain error (1.2 = 20 % over-estimate, 0 = term blanked)
+#   obs_delay_steps  term N control ticks late
+#   obs_noise_terms  extra white noise (+ obs_noise_dist: gaussian|uniform)
+# Units: base_lin_vel m/s (body frame), motion_anchor_pos_b m (torso frame),
+# motion_anchor_ori_b = 6D rotation entries (unitless).
+scenarios:
+  # --- base_lin_vel (estimator velocity) ---------------------------------------
+  se_linvel_bias_0p1:  {required: false, seeds: 3, obs_bias: {base_lin_vel: 0.1}}
+  se_linvel_bias_0p3:  {required: false, seeds: 3, obs_bias: {base_lin_vel: 0.3}}
+  se_linvel_drift_0p1: {required: false, seeds: 3, obs_drift: {base_lin_vel: 0.1}}
+  se_linvel_scale_1p3: {required: false, obs_scale_err: {base_lin_vel: 1.3}}
+  se_linvel_scale_0p7: {required: false, obs_scale_err: {base_lin_vel: 0.7}}
+  se_linvel_delay_2:   {required: false, obs_delay_steps: {base_lin_vel: 2}}
+  se_linvel_zero:      {required: false, obs_scale_err: {base_lin_vel: 0.0}}
+  # --- motion_anchor_pos_b (where the torso is vs the reference) --------------
+  se_anchor_bias_0p05: {required: false, seeds: 3, obs_bias: {motion_anchor_pos_b: 0.05}}
+  se_anchor_bias_0p15: {required: false, seeds: 3, obs_bias: {motion_anchor_pos_b: 0.15}}
+  se_anchor_drift_0p05: {required: false, seeds: 3, obs_drift: {motion_anchor_pos_b: 0.05}}
+  se_anchor_ori_bias:  {required: false, seeds: 3, obs_bias: {motion_anchor_ori_b: 0.05}}
+  # --- IMU gyro bias ------------------------------------------------------------
+  se_gyro_bias_0p05:   {required: false, seeds: 3, obs_bias: {base_ang_vel: 0.05}}
+  # --- plain sensor noise beyond training -----------------------------------------
+  obs_noise_2x:        {required: false, seeds: 3, obs_noise_scale: 2.0}
+  obs_noise_gauss_1x:  {required: false, seeds: 3, obs_noise_dist: gaussian,
+                        obs_noise_terms: {base_lin_vel: 0.5, base_ang_vel: 0.2,
+                                          joint_pos_rel: 0.01, joint_vel: 0.5,
+                                          motion_anchor_pos_b: 0.25,
+                                          motion_anchor_ori_b: 0.05}}
+  # --- a plausible real estimator, all at once (+ training noise) ---------------
+  se_combined:         {required: false, seeds: 3, obs_noise_scale: 1.0,
+                        obs_bias: {base_lin_vel: 0.15, motion_anchor_pos_b: 0.05,
+                                   base_ang_vel: 0.02},
+                        obs_drift: {base_lin_vel: 0.05},
+                        obs_delay_steps: {base_lin_vel: 1}}

@@ -210,6 +210,32 @@ def _action_smoothness(logs, thr, prof, scenario=None):
   ]
 
 
+@check("startup_jump")
+def _startup_jump(logs, thr, prof, scenario=None):
+  """Largest PD-target jump in the first `startup_jump_window_s` (Prince).
+
+  Includes the very first jump, from the start pose (q at t=0) to the first
+  commanded target, which action_rate_max does not see.
+  """
+  default = np.asarray(prof["default_pose"]["joint_pos"], float)
+  scale = np.asarray(prof["action_scale"], float)
+  vals, det = [], ""
+  for l in logs:
+    a = _arr(l, "action")
+    q0 = getattr(l, "q0", None)
+    if a.size == 0 or q0 is None:
+      continue
+    n = max(1, int(np.ceil(thr.get("startup_jump_window_s", 0.1) / l.ctrl_dt - 1e-9)))
+    tg = np.vstack([np.asarray(q0, float)[None], default + scale * a[:n]])
+    d = np.abs(np.diff(tg, axis=0))
+    j = int(np.argmax(d.max(axis=0)))
+    if not vals or d.max() > max(vals):
+      det = f"{_joint_names(prof, j)} at step {int(np.argmax(d[:, j]))}"
+    vals.append(float(d.max()))
+  return [Result.gate("startup_jump_max", _worst(vals), thr.get("startup_jump_max_rad"),
+                      "<=", "rad/step", det)]
+
+
 @check("posture")
 def _posture(logs, thr, prof, scenario=None):
   # Only rollouts that did not fall: a fall is already counted by survival.
@@ -262,13 +288,20 @@ def _tracking(logs, thr, prof, scenario=None):
 # ============================================================================
 # Runner.
 # ============================================================================
-def run_checks(logs, thr, prof, scenario, required: bool) -> list:
-  """All registered checks; FAIL becomes WARN for optional scenarios."""
+def run_checks(logs, thr, prof, scenario, required: bool,
+               warn_only: list | None = None) -> list:
+  """All registered checks; FAIL becomes WARN for optional scenarios.
+
+  warn_only: result names (e.g. "action_rate_max") whose FAIL is only a WARN
+  (a threshold profile's warning level, e.g. Prince's target-jump check).
+  Defaults to the scenario's own `warn_only` list.
+  """
+  if warn_only is None:
+    warn_only = (scenario or {}).get("warn_only") or []
   out = []
   for fn in CHECKS.values():
     out.extend(fn(logs, thr, prof, scenario))
-  if not required:
-    for r in out:
-      if r.status == "FAIL":
-        r.status = "WARN"
+  for r in out:
+    if r.status == "FAIL" and (not required or r.name in warn_only):
+      r.status = "WARN"
   return out

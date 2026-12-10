@@ -29,6 +29,35 @@ def verdict(scenario_rows: list, static_rows: list) -> str:
   return "PASS"
 
 
+def verdict_detail(scenario_rows: list, static_rows: list, overall: str) -> str:
+  """"PASS with warnings" (Prince's wording) when PASS but something WARNs."""
+  if overall != "PASS":
+    return overall
+  warn = any(r.status == "WARN" for r in static_rows) or any(
+      (row.get("error") and not row["required"]) or
+      any(r.status == "WARN" for r in row.get("results", []))
+      for row in scenario_rows)
+  return "PASS with warnings" if warn else "PASS"
+
+
+def summary(scenario_rows: list, overall: str, detail: str) -> dict:
+  """Compact JSON: verdict + every metric's worst value per scenario."""
+  out = {"verdict": overall, "verdict_detail": detail, "scenarios": {}}
+  for row in scenario_rows:
+    if row.get("error"):
+      out["scenarios"][row["name"]] = {"error": row["error"], "required": row["required"]}
+      continue
+    res = row["results"]
+    out["scenarios"][row["name"]] = {
+        "required": row["required"], "seeds": row.get("seeds"),
+        "status": ("FAIL" if any(r.status == "FAIL" for r in res) else
+                   "WARN" if any(r.status == "WARN" for r in res) else "PASS"),
+        "metrics": {r.name: r.value for r in res},
+        "flags": [f"{r.status} {r.name}={_fmt(r.value)} (limit {r.op} {_fmt(r.limit)})"
+                  for r in res if r.status in ("FAIL", "WARN")]}
+  return out
+
+
 # ============================================================================
 # Console.
 # ============================================================================
@@ -58,8 +87,9 @@ def print_console(meta: dict, static_rows: list, scenario_rows: list, overall: s
 # ============================================================================
 # Markdown.
 # ============================================================================
-def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str) -> str:
-  lines = [f"# Safety check: **{overall}**", ""]
+def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str,
+                detail: str | None = None) -> str:
+  lines = [f"# Safety check: **{detail or overall}**", ""]
   lines += [f"- {k}: `{v}`" for k, v in meta.items()]
   lines += ["", "## Static ONNX checks", "", "| check | status | value | detail |",
             "|---|---|---|---|"]
@@ -67,7 +97,8 @@ def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str
             for r in static_rows]
   # One summary table: scenario x key metrics.
   keys = ["survival_rate", "joint_limit_margin_min", "torque_sat_frac",
-          "joint_vel_max", "action_rate_max", "action_jerk_max", "tilt_max",
+          "joint_vel_max", "action_rate_max", "startup_jump_max",
+          "action_jerk_max", "tilt_max",
           "self_collision_frac", "nonfoot_ground_frac", "torso_err_mean"]
   lines += ["", "## Scenarios", "",
             "| scenario | req | verdict | " + " | ".join(keys) + " |",
@@ -83,7 +114,8 @@ def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str
     cells = []
     for k in keys:
       r = by.get(k)
-      mark = "" if r is None or r.status in ("PASS", "INFO") else " ❌"
+      mark = ("" if r is None or r.status in ("PASS", "INFO")
+              else " ⚠️" if r.status == "WARN" else " ❌")
       cells.append((_fmt(r.value) if r else "-") + mark)
     lines.append(f"| {row['name']} | {'Y' if row['required'] else 'n'} | {st} | "
                  + " | ".join(cells) + " |")
@@ -104,9 +136,10 @@ def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str
 # ============================================================================
 # JSON.
 # ============================================================================
-def to_json(meta, static_rows, scenario_rows, overall, cfg) -> str:
+def to_json(meta, static_rows, scenario_rows, overall, cfg, detail=None) -> str:
   return json.dumps({
-      "overall": overall, "meta": meta, "config": cfg,
+      "overall": overall, "overall_detail": detail or overall, "meta": meta,
+      "config": cfg,
       "static": [dataclasses.asdict(r) for r in static_rows],
       "scenarios": [{**{k: v for k, v in row.items() if k != "results"},
                      "results": [dataclasses.asdict(r) for r in row.get("results", [])]}
