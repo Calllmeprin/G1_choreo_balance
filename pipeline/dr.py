@@ -20,16 +20,25 @@ How to use
 
 The DR spec is a comma list of component names or profile names:
 
-  delay     action latency: the PD target reaches the motor 0-20 ms late
-            (0-4 physics substeps of 5 ms, sampled per world)
-  gains     kp and kd of every joint scaled by U(0.85, 1.15) per world/joint
+  delay     action latency: the PD target reaches the motor 0-40 ms late
+            (0-8 physics substeps of 5 ms = 0-2 control steps, per world).
+            tools/safety_check.py tests 1-2 steps; old policies fail at 2.
+  gains     kp and kd of every joint scaled by U(0.8, 1.2) per world/joint
+            (= the safety gate's gains_low / gains_high)
   mass      every link mass x U(0.9, 1.1), torso +U(-1, +3) kg payload
             (inertia is rescaled with the mass by reaf)
-  friction  joint dry friction (frictionloss) +U(0, 0.2) Nm per joint;
-            the existing foot-floor friction DR is kept as is
+  friction  foot friction U(0.2, 1.25) instead of the task's U(0.3, 1.2)
+            (feet have contact priority, so this IS the foot-floor friction;
+            nominal 0.6, the safety gate's x0.5 = 0.3 sat on the old edge),
+            plus joint dry friction (frictionloss) +U(0, 0.2) Nm per joint
   obsnoise  per-step policy observation noise bounds x1.5
 
   robust    = delay,gains,mass,friction,obsnoise
+
+  cliptargets  (NOT in robust: it changes the deploy contract) clamp the PD
+            target to each joint's hard range during training, so the policy
+            stops aiming ~1 rad past the ankle stops. Deploy must then clamp
+            the same way (the safety gate's `clip_targets` scenario).
 
 DR does not change the observation or action layout, so a DR run can
 warm-start from any existing checkpoint of the same robot.
@@ -52,20 +61,22 @@ from typing import Any
 @dataclasses.dataclass(frozen=True)
 class Ranges:
   """Numbers used by each component (seconds, scale factors, kg, Nm)."""
-  delay_s: tuple[float, float] = (0.0, 0.020)
-  kp_scale: tuple[float, float] = (0.85, 1.15)
-  kd_scale: tuple[float, float] = (0.85, 1.15)
+  delay_s: tuple[float, float] = (0.0, 0.040)
+  kp_scale: tuple[float, float] = (0.8, 1.2)
+  kd_scale: tuple[float, float] = (0.8, 1.2)
   link_mass_scale: tuple[float, float] = (0.9, 1.1)
   torso_added_mass_kg: tuple[float, float] = (-1.0, 3.0)
   joint_frictionloss_nm: tuple[float, float] = (0.0, 0.2)
+  foot_friction: tuple[float, float] = (0.2, 1.25)
   obs_noise_mult: float = 1.5
 
 
 RANGES = Ranges()
 
-COMPONENTS = ("delay", "gains", "mass", "friction", "obsnoise")
+COMPONENTS = ("delay", "gains", "mass", "friction", "obsnoise", "cliptargets")
+ROBUST = ("delay", "gains", "mass", "friction", "obsnoise")
 PROFILES = {
-    "robust": COMPONENTS,
+    "robust": ROBUST,
     "none": (),
     "": (),
 }
@@ -102,8 +113,11 @@ def label(components: tuple[str, ...]) -> str:
   """Short label for logs/CSV: 'none', 'robust' or 'delay+gains'."""
   if not components:
     return "none"
-  if components == COMPONENTS:
+  if components == ROBUST:
     return "robust"
+  rest = [c for c in components if c not in ROBUST]
+  if all(c in components for c in ROBUST):
+    return "+".join(["robust"] + rest)
   return "+".join(components)
 
 
@@ -119,8 +133,11 @@ def describe(components: tuple[str, ...], r: Ranges = RANGES) -> dict[str, Any]:
     d["torso_added_mass_kg"] = list(r.torso_added_mass_kg)
   if "friction" in components:
     d["joint_frictionloss_nm"] = list(r.joint_frictionloss_nm)
+    d["foot_friction"] = list(r.foot_friction)
   if "obsnoise" in components:
     d["obs_noise_mult"] = r.obs_noise_mult
+  if "cliptargets" in components:
+    d["clip_targets"] = "joint hard range"
   return d
 
 
@@ -184,6 +201,13 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
         trigger="startup", field="body_mass", pattern=torso,
         noise=noise.uniform(*r.torso_added_mass_kg, op="add")))
   if "friction" in components:
+    # Runs after the task's own foot-friction term (startup terms are applied
+    # in list order), so this wider range replaces it.
+    terms.append(flat_scene.Term(
+        model_randomization.randomize_field,
+        trigger="startup", field="geom_friction",
+        pattern=g1_device.FOOT_GEOM_REGEX,
+        noise=noise.uniform_per_axis({0: r.foot_friction}, op="replace")))
     terms.append(flat_scene.Term(
         model_randomization.randomize_field,
         trigger="startup", field="dof_frictionloss", pattern=joint_pat,
@@ -210,6 +234,14 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
     for term in cfg.observation_adapter["policy"].terms.values():
       if getattr(term, "noise", None) is not None:
         term.noise = _scaled_noise(term.noise, r.obs_noise_mult)
+  # --- 3d) clamp PD targets to the joint hard range (opt-in, see docstring).
+  if "cliptargets" in components:
+    from mujoco_playground.robots.g1.sim import scene as g1_scene  # pylint: disable=g-import-not-at-top
+    model = g1_scene.g1_robot_spec(None).compile()
+    lo = [float(model.joint(n).range[0]) for n in g1_device.JOINT_NAMES]
+    hi = [float(model.joint(n).range[1]) for n in g1_device.JOINT_NAMES]
+    cfg.task_layer.command_processors["action_scale"].runtime_params["clip"] = (
+        lo, hi)
   return cfg
 
 

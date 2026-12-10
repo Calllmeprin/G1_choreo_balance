@@ -37,8 +37,10 @@ def test_dr_default_is_off():
 
 
 def test_dr_robust_is_all_components():
-  assert dr.parse_spec("robust") == dr.COMPONENTS
+  assert dr.parse_spec("robust") == dr.ROBUST
+  assert "cliptargets" not in dr.ROBUST       # changes the deploy contract
   assert dr.label(dr.parse_spec("robust")) == "robust"
+  assert dr.label(dr.parse_spec("cliptargets,robust")) == "robust+cliptargets"
 
 
 def test_dr_canonical_order_and_dedup():
@@ -53,8 +55,11 @@ def test_dr_typo_raises():
 
 def test_dr_describe_lists_ranges():
   d = dr.describe(dr.parse_spec("robust"))
-  assert d["action_delay_s"] == [0.0, 0.02]
-  assert d["kp_scale"] == [0.85, 1.15] and "torso_added_mass_kg" in d
+  # Must cover the safety gate (tools/safety/default.yaml): latency 2 control
+  # steps = 40 ms, gains x0.8/x1.2, friction x0.5 of the 0.6 foot friction.
+  assert d["action_delay_s"][1] >= 0.04
+  assert d["kp_scale"][0] <= 0.8 and d["kp_scale"][1] >= 1.2
+  assert d["foot_friction"][0] < 0.3 and "torso_added_mass_kg" in d
   json.dumps(d)  # must be JSON-able (written to <run>/dr.json)
   assert "kp_scale" not in dr.describe(("delay",))
 
