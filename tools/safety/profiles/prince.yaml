@@ -1,0 +1,60 @@
+# Threshold profile "prince": Prince's safety self-check (his README, 10 Dec),
+# merged into tools/safety_check.py. Selected with --threshold_profile prince
+# (or both), or implied by his flags --push_scales / --episodes.
+#
+# Merged on top of default.yaml; `scenarios` is REPLACED by the push sweep
+# below (one scenario per push scale). His table:
+#
+# | Check                                        | Level | Threshold             |
+# |----------------------------------------------|-------|-----------------------|
+# | Survival                                     | FAIL  | 100 % at push <= 1x, >= 90 % above |
+# | Joint-limit overshoot, no push               | FAIL  | <= 0.01 rad past range |
+# | Torque saturation, push <= 1x                | FAIL  | <= 5 %                 |
+# | Joint-limit overshoot, push <= 1x            | WARN  | <= 0.02 rad            |
+# | Joint target jump per 20 ms step, push <= 1x | WARN  | <= 0.5 rad/step        |
+# | Startup jump (first 0.1 s)                   | WARN  | <= 0.5 rad/step        |
+# | Joint speed, push <= 1x                      | WARN  | <= 20 rad/s (placeholder) |
+#
+# Differences from his original script (kept on purpose, all stricter):
+#  - fall = the full training terminations (default.yaml `termination`), not
+#    only "torso height off reference > 0.25 m";
+#  - torque saturation = worst JOINT's fraction of steps, not the fraction of
+#    all joint-steps.
+# Our-only checks (soft range, action rms/jerk, tilt, contacts) are INFO here.
+_replace: [scenarios]
+
+thresholds:
+  joint_limit_margin_min_rad: -0.02   # = overshoot <= 0.02 rad (WARN, see rules)
+  torque_sat_frac_max: 0.05           # FAIL
+  action_rate_max_rad: 0.5            # "target jump" rad per control step (WARN)
+  startup_jump_max_rad: 0.5           # first 0.1 s incl. the jump from the start pose (WARN)
+  joint_vel_max_rad_s: 20.0           # placeholder until real motor limits (WARN)
+  # not in Prince's check -> measured, reported as INFO
+  soft_limit_frac_max: null
+  action_rate_rms_max_rad: null
+  action_jerk_max_rad: null
+  tilt_max_deg: null
+  base_height_min_m: null
+  self_collision_frac_max: null
+  nonfoot_ground_frac_max: null
+
+# Check result names (not threshold keys) that only WARN in this profile.
+_warn_checks: &warn [joint_limit_margin_min, action_rate_max, startup_jump_max,
+                     joint_vel_max]
+
+push_sweep:
+  scales: [0, 1, 2]
+  episodes: 10            # his README run used 30: --episodes 30
+  rules:                  # first rule with push_scale <= max_push wins
+    - max_push: 0
+      min_survival: 1.0
+      thresholds: {joint_limit_margin_min_rad: -0.01}   # FAIL at no push
+      warn_only: [action_rate_max, startup_jump_max, joint_vel_max]
+    - max_push: 1
+      min_survival: 1.0
+      warn_only: *warn
+    - max_push: .inf       # above 1x only survival counts
+      min_survival: 0.9
+      thresholds: {joint_limit_margin_min_rad: null, torque_sat_frac_max: null,
+                   action_rate_max_rad: null, startup_jump_max_rad: null,
+                   joint_vel_max_rad_s: null}
