@@ -66,7 +66,8 @@ class Assets:
   official_xml: str | None # unitree_mujoco scene, or None
   motion: dict             # ref.npz arrays
   onnx_path: str
-  obs_terms: list          # [[name, dim], ...] matching the ONNX input width
+  obs_terms: list          # [[name, dim(, history, clip_min, clip_max)], ...]
+                           # matching the ONNX input width
   train_body_names: list   # body names of the training model (npz indexing)
 
 
@@ -88,6 +89,34 @@ def pick_obs_terms(profile: dict, width: int) -> list:
       return [[n, int(d)] for n, d in terms]
   raise ValueError(f"no observation layout in the profile has width {width}; "
                    f"profile dims {obs.get('dims')}")
+
+
+def obs_terms_from_train_spec(path: str, nj: int) -> list:
+  """Terms of an OBS_SPEC training layout (obs_spec_train.json or obs_plan.json).
+
+  That is the layout policy_train_layout.onnx takes (robots/obs_spec.py,
+  pipeline/export_policy.py --kit_spec): per-term history (oldest..newest,
+  term by term) and raw-unit clipping, exactly what the Playground env built.
+  """
+  import json  # pylint: disable=g-import-not-at-top
+  with open(path, encoding="utf-8") as f:
+    d = json.load(f)
+  d = d.get("train", d)          # obs_plan.json wraps it in {"train": ...}
+  if d.get("num_joints") not in (None, nj):
+    raise ValueError(f"{path}: compiled for {d['num_joints']} joints, profile has {nj}")
+  sizes = {"command": 2 * nj, "motion_anchor_pos_b": 3, "motion_anchor_ori_b": 6,
+           "base_lin_vel": 3, "base_ang_vel": 3, "joint_pos_rel": nj,
+           "joint_vel": nj, "last_action": nj, "projected_gravity": 3,
+           "base_quat": 4, "ref_joint_pos": nj, "ref_joint_vel": nj,
+           "joint_pos_abs": nj}
+  out = []
+  for t in d["actor_terms"]:
+    if t["name"] not in OBS_TERMS:
+      raise ValueError(f"{path}: obs term {t['name']!r} not implemented in"
+                       " tools/safety/sim.py OBS_TERMS")
+    out.append([t["name"], sizes[t["name"]], int(t.get("history") or 0),
+                t.get("clip_min"), t.get("clip_max")])
+  return out
 
 
 # ============================================================================
@@ -257,6 +286,14 @@ OBS_TERMS: dict[str, Callable] = {
     "joint_pos_rel": lambda c: c.sm.data.qpos[c.sm.qadr] - c.default,
     "joint_vel": lambda c: c.sm.data.qvel[c.sm.vadr],
     "last_action": lambda c: c.last_action,
+    # extra terms of an organizer spec (Playground ness-obsspec mdp.py)
+    "projected_gravity": lambda c: quat_to_mat(c.sm.data.xquat[c.sm.pelvis]).T
+                                   @ np.array([0.0, 0.0, -1.0]),
+    "base_quat": lambda c: (lambda q: -q if q[0] < 0 else q)(
+        np.array(c.sm.data.xquat[c.sm.pelvis], float)),
+    "ref_joint_pos": lambda c: c.motion["joint_pos"][c.t],
+    "ref_joint_vel": lambda c: c.motion["joint_vel"][c.t],
+    "joint_pos_abs": lambda c: c.sm.data.qpos[c.sm.qadr],
 }
 
 
@@ -346,6 +383,14 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     data.qpos[sm.root_q + 3:sm.root_q + 7] = r_quat
     data.qpos[sm.qadr] = mo["joint_pos"][0]
     data.qvel[sm.vadr] = mo["joint_vel"][0]
+    # Root velocity of frame 0 too, as the training reset does
+    # (tracking/reset.py _teleport_to_reference): linear in world, angular in
+    # the body frame. Without it base_ang_vel/base_lin_vel start at 0.
+    if "body_lin_vel_w" in mo and "body_ang_vel_w" in mo:
+      ri = sm.ref_idx[pel]
+      data.qvel[sm.root_v:sm.root_v + 3] = mo["body_lin_vel_w"][0, ri]
+      data.qvel[sm.root_v + 3:sm.root_v + 6] = (
+          quat_to_mat(r_quat).T @ mo["body_ang_vel_w"][0, ri])
   mujoco.mj_forward(model, data)
 
   # --- policy I/O ---------------------------------------------------------------
@@ -353,15 +398,29 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
   noise_scale = float(sc.get("obs_noise_scale", 0.0))
   noise_cfg = cfg.get("obs_noise", {})
 
+  hist_buf: dict = {}   # term -> list of past frames (oldest first)
+
   def build_obs() -> np.ndarray:
     parts = []
-    for term, dim in assets.obs_terms:
+    for spec_t in assets.obs_terms:
+      term, dim = spec_t[0], int(spec_t[1])
+      hist = int(spec_t[2]) if len(spec_t) > 2 else 0
       v = np.asarray(OBS_TERMS[term](ctx), float).reshape(-1)
       if v.shape[0] != dim:
         raise ValueError(f"obs term {term}: got {v.shape[0]} values, spec says {dim}")
       amp = noise_scale * float(noise_cfg.get(term, 0.0))
       if amp > 0:
         v = v + rng.uniform(-amp, amp, size=dim)
+      if len(spec_t) > 3 and (spec_t[3] is not None or spec_t[4] is not None):
+        lo = -np.inf if spec_t[3] is None else np.asarray(spec_t[3], float)
+        hi = np.inf if spec_t[4] is None else np.asarray(spec_t[4], float)
+        v = np.clip(v, lo, hi)
+      if hist:
+        # reaf history: [t-H .. t]; at episode start every slot = first frame.
+        buf = hist_buf.setdefault(term, [v] * (hist + 1))
+        buf.append(v)
+        del buf[0]
+        v = np.concatenate(buf)
       parts.append(v)
     return np.concatenate(parts).astype(np.float32)[None]
 

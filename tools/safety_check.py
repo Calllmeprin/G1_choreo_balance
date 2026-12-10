@@ -106,6 +106,10 @@ def parse_args(argv=None):
   p.add_argument("--scenarios", help="comma list (default: all in config)")
   p.add_argument("--quick", action="store_true", help="1 seed per scenario")
   p.add_argument("--seconds", type=float, help="cut the clip (default: all of it)")
+  p.add_argument("--obs_spec",
+                 help="obs_spec_train.json / obs_plan.json of a --kit_spec export:"
+                      " test policy_train_layout.onnx in that layout (default:"
+                      " found next to --onnx)")
   p.add_argument("--plugins", action="append", default=[],
                  help="python file(s) registering extra @check functions")
   p.add_argument("--out_dir", help="write report.md + report.json here")
@@ -135,8 +139,28 @@ def main(argv=None) -> int:
   nj = len(prof["joints"])
   session = sim.make_session(args.onnx)
   width = int(session.get_inputs()[0].shape[1])
+  # A --kit_spec export: policy_train_layout.onnx takes the OBS_SPEC training
+  # layout, the kit deliverable takes the KIT's layout. The kit file must not
+  # be matched against the profile by width alone: a reordered/rescaled kit
+  # of the same width would be fed garbage and give a meaningless verdict.
+  onnx_dir = os.path.dirname(os.path.abspath(args.onnx))
+  plan_json = os.path.join(onnx_dir, "obs_plan.json")
+  obs_spec_path = args.obs_spec
+  if obs_spec_path is None and os.path.exists(plan_json):
+    if os.path.basename(args.onnx) != "policy_train_layout.onnx":
+      print(f"FAIL: {args.onnx} sits next to obs_plan.json (a --kit_spec export),"
+            " so it takes the KIT's input layout, which this tool does not build."
+            f" Run it on {os.path.join(onnx_dir, 'policy_train_layout.onnx')}"
+            " (same net; tools/onnx_io_adapter.py checks the wrapper is exact),"
+            " or pass --obs_spec to override.")
+      return 2
+    obs_spec_path = plan_json
   try:
-    obs_terms = sim.pick_obs_terms(prof, width)
+    obs_terms = (sim.obs_terms_from_train_spec(obs_spec_path, nj) if obs_spec_path
+                 else sim.pick_obs_terms(prof, width))
+    got = sum(int(t[1]) * (int(t[2]) + 1 if len(t) > 2 else 1) for t in obs_terms)
+    if got != width:
+      raise ValueError(f"obs layout adds up to {got}, ONNX input is {width}")
   except ValueError as e:
     print(f"FAIL: {e}")
     return 2
@@ -151,7 +175,8 @@ def main(argv=None) -> int:
           "motion_seconds": (T - 1) * prof["control_dt_s"] if args.seconds is None
           else min(args.seconds, (T - 1) * prof["control_dt_s"]),
           "train_xml": args.train_xml, "official_xml": official,
-          "obs_layout": "+".join(f"{n}({d})" for n, d in obs_terms),
+          "obs_layout": "+".join(f"{t[0]}({t[1]}{'x' + str(t[2] + 1) if len(t) > 2 and t[2] else ''})"
+                                 for t in obs_terms),
           "config_overrides": args.config + args.set}
 
   # --- static ----------------------------------------------------------------------
