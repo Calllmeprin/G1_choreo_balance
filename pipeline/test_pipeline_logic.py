@@ -77,6 +77,15 @@ def test_slowing_down_removes_fast_joint_flag():
   assert "fast_joint" not in prep_motion.lint_clip(m, FPS, 0.5)["flags"]
 
 
+def test_worst_frame_time_reported():
+  m = standing_clip(5.0)
+  m[90, 2] = 0.2  # lowest pelvis at frame 90 = 3.0 s at 30 fps
+  report = prep_motion.lint_clip(m, FPS, speed=1.0)
+  assert report["worst_at_s"]["low_root"] == 3.0
+  # Slowing to 0.5x doubles the warped time of the same frame.
+  assert prep_motion.lint_clip(m, FPS, 0.5)["worst_at_s"]["low_root"] == 6.0
+
+
 def test_warped_duration():
   m = standing_clip(10.0)  # 300 frames -> 299 intervals
   assert prep_motion.lint_clip(m, FPS, 0.5)["duration_s"] == pytest.approx(
