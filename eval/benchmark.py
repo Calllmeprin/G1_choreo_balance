@@ -350,7 +350,9 @@ def _build_env(
   from mujoco_playground.tasks.whole_body.tracking import task as wb_task  # pylint: disable=g-import-not-at-top
   from reaf.simulation.torch import flat_scene  # pylint: disable=g-import-not-at-top
 
-  extra = {"has_state_estimation": False} if _NO_SE.value else {}
+  # Guard: export_policy.py imports this builder without parsing our flags.
+  no_se = flags.FLAGS.is_parsed() and _NO_SE.value
+  extra = {"has_state_estimation": False} if no_se else {}
   cfg = entry.env_cfg_fn(
       trajectory_path=motion,
       episode_length_secs=episode_secs,
