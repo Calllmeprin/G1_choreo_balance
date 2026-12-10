@@ -111,6 +111,16 @@ def main() -> int:
   onnx_ok = True
   try:
     loaded.runner.export_policy_to_onnx(args.out_dir, "policy.onnx")
+    # The organizers require ONE .onnx file. The torch exporter may write the
+    # weights to a side file (policy.onnx.data); fold them back into the graph.
+    import onnx  # pylint: disable=g-import-not-at-top
+    onnx_path = os.path.join(args.out_dir, "policy.onnx")
+    model = onnx.load(onnx_path, load_external_data=True)
+    onnx.save(model, onnx_path, save_as_external_data=False)
+    side = onnx_path + ".data"
+    if os.path.exists(side):
+      os.remove(side)
+    onnx.checker.check_model(onnx_path)
   except Exception as e:  # pylint: disable=broad-except
     onnx_ok = False
     print(f"[export] ONNX skipped: {e}", file=sys.stderr)
