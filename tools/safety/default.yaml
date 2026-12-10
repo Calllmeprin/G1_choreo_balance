@@ -1,0 +1,130 @@
+# Default config for tools/safety_check.py (safety gate for policy.onnx).
+#
+# The organizers' real criteria are only announced on 15 Dec. Every number here
+# is a guess, so everything can be overridden without touching code:
+#   --config my.yaml                 deep-merged on top of this file
+#   --set thresholds.joint_vel_max_rad_s=25 --set scenarios.push_2x.required=true
+# A threshold set to null is reported as INFO (measured, never fails).
+# Units: rad, rad/s, N*m, m, deg. "frac" = fraction of physics steps (0..1).
+
+# --------------------------------------------------------------------------
+# Thresholds. Scenarios may override any of them under `thresholds:`.
+# Calibrated 2026-12-10 on the G1-23 / R1 dance1 policies (3000 it, push x1.5):
+# they pass every required scenario with some margin (see tools/safety/README.md).
+# --------------------------------------------------------------------------
+thresholds:
+  # NaN / Inf anywhere in obs, actions or robot state -> FAIL. Not tunable.
+  nonfinite_max: 0
+  # Joint position vs the MJCF hard range [lo, hi]. Margin < 0 = pressed into
+  # the hard stop (MuJoCo lets a limit penetrate slightly).
+  joint_limit_margin_min_rad: -0.04
+  # Fraction of time any joint is outside the soft range (90 % of hard range,
+  # the training penalty bounds).
+  soft_limit_frac_max: 0.10
+  # Fraction of control steps where some PD target lies beyond the hard range
+  # by more than `target_beyond_limit_tol_rad`. INFO by default: our policies
+  # aim the ankle pitch up to ~1 rad past its stop 5-15 % of the time (normal
+  # for PD tracking). The gate for it is scenario `clip_targets`: the policy
+  # must still survive when targets are clamped to the range, as a deploy
+  # wrapper or the firmware may do. Set a number here if the organizers ban it.
+  target_beyond_limit_tol_rad: 0.10
+  target_beyond_limit_frac_max: null
+  # PD torque before clipping, tau = kp*(q_target - q) - kd*qd, vs effort limit.
+  # "saturated" = |tau| >= torque_sat_ratio * effort. Worst joint's fraction.
+  torque_sat_ratio: 0.98
+  torque_sat_frac_max: 0.05
+  torque_peak_ratio_max: null          # max |tau|/effort, INFO by default
+  # Joint speed (G1/R1 motors are rated ~20-30 rad/s; unknown real limit).
+  joint_vel_max_rad_s: 30.0
+  # Action smoothness, measured on the PD target in rad (action_scale * a):
+  # rate = per control step (20 ms), jerk = second difference.
+  action_rate_max_rad: 1.20
+  action_rate_rms_max_rad: 0.15
+  action_jerk_max_rad: 1.50
+  action_abs_max: null                 # raw |a| (network output), INFO
+  # Posture / fall (pelvis).
+  tilt_max_deg: 60.0
+  base_height_min_m: 0.40
+  # Contacts. self = two robot geoms touching. non-foot ground = floor touching
+  # any body not listed in `foot_bodies`. Counted only while not fallen.
+  self_collision_frac_max: 0.02
+  nonfoot_ground_frac_max: 0.0
+  # Tracking (INFO by default; the organizers judge accuracy separately).
+  torso_err_mean_max_m: null
+  torso_err_max_m: null
+  # Survival rate over seeds; each scenario sets its own `min_survival`.
+
+# --------------------------------------------------------------------------
+# Fall detection = the training env's terminations (G1WholeBodyTracking).
+# --------------------------------------------------------------------------
+termination:
+  anchor_z_err_m: 0.25        # torso height vs reference
+  anchor_gravity_z_err: 0.8   # projected-gravity z, torso vs reference
+  ee_z_err_m: 0.25            # feet / hands height vs reference
+  base_height_min_m: 0.25     # pelvis below this = on the floor
+
+# Bodies allowed to touch the floor. Matched as substrings of body names.
+foot_bodies: [ankle_roll]
+
+# Observation noise at obs_noise_scale = 1: the training noise (uniform +-x),
+# keyed by observation term name (robots/profiles/*.yaml `observations`).
+obs_noise:
+  command: 0.0
+  motion_anchor_pos_b: 0.25
+  motion_anchor_ori_b: 0.05
+  base_lin_vel: 0.5
+  base_ang_vel: 0.2
+  joint_pos_rel: 0.01
+  joint_vel: 0.5
+  last_action: 0.0
+  # extra terms of an organizer spec (Playground ness-obsspec training noise)
+  projected_gravity: 0.05
+  base_quat: 0.02
+  ref_joint_pos: 0.0
+  ref_joint_vel: 0.0
+  joint_pos_abs: 0.01
+
+# Pushes at push_scale = 1: the training PushRobotResetter (root velocity
+# delta, uniform per axis, every U(1, 3) s). World frame; roll/pitch/yaw rad/s.
+push:
+  interval_s: [1.0, 3.0]
+  velocity_range:
+    x: [-0.5, 0.5]
+    y: [-0.5, 0.5]
+    z: [-0.2, 0.2]
+    roll: [-0.52, 0.52]
+    pitch: [-0.52, 0.52]
+    yaw: [-0.78, 0.78]
+
+# --------------------------------------------------------------------------
+# Scenarios. Each one = `seeds` rollouts of the whole motion clip.
+# Fields (all optional): required, seeds, min_survival, model (train|official),
+# start (ref|default), push_scale, latency_steps [lo, hi] (control steps,
+# re-drawn every step, in 5 ms physics-step resolution), obs_noise_scale,
+# kp_scale, kd_scale, friction_scale, mass_scale, torso_payload_kg, grace_s,
+# clip_targets (clamp PD targets to the joint range, as a deploy wrapper might)
+# (seconds at the start without the reference-based fall rules), thresholds.
+# required: false -> its failures print WARN and do not fail the gate.
+# --------------------------------------------------------------------------
+scenarios:
+  nominal: {required: true}
+  push_1x: {required: true, seeds: 5, push_scale: 1.0, min_survival: 0.8}
+  push_2x: {required: false, seeds: 5, push_scale: 2.0, min_survival: 0.6}
+  latency_1: {required: true, latency_steps: [1, 1]}
+  latency_2: {required: false, latency_steps: [2, 2]}
+  latency_rand_1_2: {required: true, seeds: 3, latency_steps: [1, 2]}
+  obs_noise: {required: true, seeds: 3, obs_noise_scale: 1.0}
+  gains_low: {required: true, kp_scale: 0.8, kd_scale: 0.8}
+  gains_high: {required: true, kp_scale: 1.2, kd_scale: 1.2}
+  friction_low: {required: true, friction_scale: 0.5}
+  friction_high: {required: true, friction_scale: 1.5}
+  mass_heavy: {required: true, mass_scale: 1.1, torso_payload_kg: 1.0}
+  mass_light: {required: true, mass_scale: 0.9}
+  official_model: {required: true, model: official}
+  clip_targets: {required: true, seeds: 3, push_scale: 1.0, clip_targets: true, min_survival: 0.8,
+                 thresholds: {target_beyond_limit_frac_max: null}}
+  official_push_1x: {required: false, model: official, seeds: 3, push_scale: 1.0, min_survival: 0.6}
+  start_from_default: {required: false, start: default, grace_s: 1.0}
+  combined: {required: false, seeds: 3, push_scale: 1.0, latency_steps: [1, 2],
+             obs_noise_scale: 1.0, kp_scale: 0.9, kd_scale: 0.9, friction_scale: 0.7,
+             mass_scale: 1.05, min_survival: 0.6}

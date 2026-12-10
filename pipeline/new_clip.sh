@@ -17,6 +17,23 @@
 #   EXPORT=1     also export TorchScript/ONNX + deploy_spec.json
 #   ROBOT        robots/<name>.yaml to use            (default g1_29)
 #   FORCE=1      train even if the clip lint flags something
+#   MONITOR=0    turn off the GPU/CPU/RAM logger (default on: RUN/usage.csv,
+#                one sample every MONITOR_EVERY=5 s, summary in usage_summary.json)
+#   KIT_SPEC     organizer obs spec YAML (robots/kits/, see robots/kits/README.md).
+#                Train/eval/render/export use its input layout (OBS_SPEC), and
+#                with EXPORT=1 the kit's single-file ONNX is written + validated.
+#   TOOLS_PY     python with onnx+onnxruntime (default $REPO/.venv-tools, else
+#                ~/src/G1_choreo_balance/.venv-tools)
+#   DR=robust    opt-in domain randomization (pipeline/dr.py): latency, kp/kd,
+#                mass, joint friction, obs noise; or a comma list of parts.
+#                Off by default -> old runs stay reproducible.
+#   EVAL_DR      second quick eval under DR (push 0/1x): default = $DR when DR
+#                is set; EVAL_DR=robust also for a nominal run (A/B); 0 = skip
+#   PUSH_MULT    training push multiplier (as variants/pypush.sh), opt-in
+#   EVAL_MAX_S   cap of the eval/render episode in s (default 20; 0 = whole
+#                clip, e.g. a full song)
+#   SEAMS        seams sidecar of a chained routine (default: <clip>.seams.json
+#                next to the CSV if it exists) -> seam metrics in the report
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -66,6 +83,46 @@ mkdir -p "$RUN"
 LOG="$RUN/pipeline.log"
 exec > >(tee -a "$LOG") 2>&1   # everything below is also written to the log
 echo "== run folder: $RUN"
+stamp() { echo "== $(date +%F_%T) [stage] $*"; }   # grep '\[stage\]' for timings
+
+# ---------------------------------------------------------------------------
+# 0b) Organizer obs spec: compile it into the env's training layout. The
+#     Playground task (branch ness-obsspec) reads OBS_SPEC when it builds the
+#     env, in this process tree only (train, eval, render, export).
+# ---------------------------------------------------------------------------
+TOOLS_PY="${TOOLS_PY:-$REPO/.venv-tools/bin/python}"
+[[ -x "$TOOLS_PY" ]] || TOOLS_PY="$HOME/src/G1_choreo_balance/.venv-tools/bin/python"
+if [[ -n "${KIT_SPEC:-}" ]]; then
+  KIT_SPEC="$(realpath "$KIT_SPEC")"; export KIT_SPEC
+  if [[ "${NO_SE:-0}" == 1 ]]; then
+    echo "!! KIT_SPEC decides the observations; unset NO_SE"; exit 1
+  fi
+  ( cd "$REPO" && "$PY" robots/obs_spec.py compile --spec="$KIT_SPEC" --robot="$ROBOT" \
+      --out="$RUN/obs_spec_train.json" ) || { echo "!! KIT_SPEC does not compile"; exit 1; }
+  cp "$KIT_SPEC" "$RUN/kit_spec.yaml"
+  export OBS_SPEC="$RUN/obs_spec_train.json"
+elif [[ -n "${OBS_SPEC:-}" ]]; then
+  echo "!! OBS_SPEC is set without KIT_SPEC; unset it or set KIT_SPEC"; exit 1
+fi
+stamp "start robot=$ROBOT kit=${KIT_SPEC:-none}"
+
+# Usage logger (tools/usage_monitor.py, stdlib python, ~1 nvidia-smi call per
+# sample). Runs for the whole pipeline; stopped + summarised on exit, even on
+# failure. A missing nvidia-smi or python3 must never stop training.
+MON_PID=""
+if [[ "${MONITOR:-1}" == 1 ]] && command -v nvidia-smi >/dev/null && command -v python3 >/dev/null; then
+  python3 "$REPO/tools/usage_monitor.py" --out "$RUN/usage.csv" \
+      --interval "${MONITOR_EVERY:-5}" --quiet &
+  MON_PID=$!
+  stop_monitor() {
+    [[ -n "$MON_PID" ]] || return 0
+    kill "$MON_PID" 2>/dev/null || true; wait "$MON_PID" 2>/dev/null || true
+    python3 "$REPO/tools/usage_monitor.py" --summary "$RUN/usage.csv" \
+        --json "$RUN/usage_summary.json" >/dev/null 2>&1 || true
+    MON_PID=""
+  }
+  trap stop_monitor EXIT
+fi
 
 # Which reward variant are we training? It lives on a git branch of the
 # Playground checkout (ness-w1 = weight-only change), so record it with
@@ -86,8 +143,30 @@ PREP_ARGS=(--input_csv="$CLIP" --out_dir="$RUN"
   exit 2
 }
 REF="$RUN/ref.npz"
-# Eval/render episode = clip length minus a small margin, capped at 20 s.
-EP_SECS="$("$PY" -c "import json;d=json.load(open('$RUN/lint.json'))['duration_s'];print(max(1.0,min(20.0,round(d-0.5,1))))")"
+# Eval/render episode = clip length minus a small margin, capped at
+# EVAL_MAX_S (default 20 s; 0 = no cap, for full-song tests).
+EVAL_MAX_S="${EVAL_MAX_S:-20}"
+EP_SECS="$("$PY" -c "import json;d=json.load(open('$RUN/lint.json'))['duration_s'];c=float('$EVAL_MAX_S') or 1e9;print(max(1.0,min(c,round(d-0.5,1))))")"
+
+# Seams of a chained routine, mapped onto the robot timeline (slice + SPEED).
+SEAMS="${SEAMS:-${CLIP%.csv}.seams.json}"
+SEAM_ARGS=()
+if [[ -f "$SEAMS" ]]; then
+  "$PY" "$REPO/eval/seams.py" shift "$SEAMS" "$RUN/seams.json" \
+      --start_s="${START_S:-0}" --speed="${SPEED:-1.0}" ${END_S:+--end_s="$END_S"}
+  SEAM_ARGS=(--seams="$RUN/seams.json")
+fi
+
+# Domain randomization (opt-in). Validate the spec BEFORE any GPU time and
+# keep a record of exactly what was randomized next to the checkpoint.
+DR="${DR:-}"
+DR_LABEL="$(cd "$HERE" && "$PY" -c "import dr,json,sys; c=dr.parse_spec('$DR'); json.dump(dr.describe(c), open('$RUN/dr.json','w'), indent=2); print(dr.label(c))")"
+# pypush.sh's push x1.5 only applies to `-m train`; the DR launcher needs it
+# explicitly, so keep pypush's default when it is the python in use.
+if [[ "$DR_LABEL" != none && "$PY" == *pypush.sh && -z "${PUSH_MULT:-}" ]]; then
+  export PUSH_MULT=1.5
+fi
+echo "== DR=$DR_LABEL PUSH_MULT=${PUSH_MULT:-} eval_episode=${EP_SECS}s seams=${SEAM_ARGS[*]:-none}"
 
 # ---------------------------------------------------------------------------
 # 2) Train (warm start if INIT_CKPT is given). Timed: this is THE number.
@@ -104,11 +183,25 @@ TRAIN_ARGS=(--env="$ENV_ID" --device="$DEVICE" --seed="$SEED"
             --overrides="{\"max_iterations\": $ITERS, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
 [[ -n "$INIT_CKPT" ]] && TRAIN_ARGS+=(--resume_path="$INIT_CKPT")
 
+stamp "train start ($ITERS iters, $NWORLD envs)"
+# Plain Playground trainer unless DR/PUSH_MULT ask for our in-memory hooks.
+TRAIN_LAUNCH=(-m mujoco_playground.rl.rsl_rl.train)
+if [[ "$DR_LABEL" != none || -n "${PUSH_MULT:-}" ]]; then
+  TRAIN_LAUNCH=("$HERE/train_hooks.py")
+fi
 t0=$(date +%s)
-( cd "$MJP_DIR" && "$PY" -m mujoco_playground.rl.rsl_rl.train "${TRAIN_ARGS[@]}" )
+( cd "$MJP_DIR" && DR="$DR" "$PY" "${TRAIN_LAUNCH[@]}" "${TRAIN_ARGS[@]}" )
 t1=$(date +%s)
 TRAIN_S=$((t1 - t0))
 echo "== train wall time: ${TRAIN_S}s for $ITERS iters"
+stamp "train done"
+
+# Low-pass / target clamp are part of the trained policy: every later step
+# (eval, render, export) must apply them, read by benchmark._build_env and
+# export_policy.py. Empty for every other run.
+DR_CONTRACT="$(cd "$HERE" && "$PY" -c "import dr; print(','.join(dr.contract_of(dr.parse_spec('$DR'))))")"
+export DR_CONTRACT
+[[ -n "$DR_CONTRACT" ]] && echo "== policy contract (applied to eval/render/export): $DR_CONTRACT"
 
 # Newest checkpoint = highest iteration number (warm starts continue the count).
 CKPT="$(find "$RUN/train" -name 'model_*.pt' | sed -E 's/.*model_([0-9]+)\.pt$/\1 &/' \
@@ -129,8 +222,19 @@ fi
 t2=$(date +%s)
 ( cd "$MJP_DIR" && "$PY" "$REPO/eval/benchmark.py" --motion="$REF" \
     --checkpoints="quick=$CKPT" --push_scales=0,1,2 \
-    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} --out_dir="$RUN/eval" )
+    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} "${SEAM_ARGS[@]}" \
+    --out_dir="$RUN/eval" )
+# Second quick eval under the training DR: the sim-to-real margin. Pushes 0/1x
+# only, to keep it short. A failure here must not kill the run.
+EVAL_DR="${EVAL_DR:-$DR}"
+if [[ -n "$EVAL_DR" && "$EVAL_DR" != 0 && "$EVAL_DR" != none ]]; then
+  ( cd "$MJP_DIR" && "$PY" "$REPO/eval/benchmark.py" --motion="$REF" \
+      --checkpoints="quick=$CKPT" --push_scales=0,1 --dr="$EVAL_DR" \
+      --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} \
+      --out_dir="$RUN/eval_dr" ) || echo "!! DR eval failed; continuing"
+fi
 EVAL_S=$(( $(date +%s) - t2 ))
+stamp "eval done"
 
 # ---------------------------------------------------------------------------
 # 4) Video with training-level pushes: always have something to show.
@@ -147,17 +251,36 @@ EVAL_S=$(( $(date +%s) - t2 ))
 if [[ "${EXPORT:-0}" == 1 ]]; then
   EXP_ARGS=(--motion="$REF" --checkpoint="$CKPT" --out_dir="$RUN/export")
   [[ "${NO_SE:-0}" == 1 ]] && EXP_ARGS+=(--no_state_estimation)
+  [[ -n "${KIT_SPEC:-}" ]] && EXP_ARGS+=(--kit_spec="$KIT_SPEC")
   ( cd "$MJP_DIR" && "$PY" "$HERE/export_policy.py" "${EXP_ARGS[@]}" ) || \
     echo "!! export failed; see log"
+  stamp "export done"
+  if [[ -n "${KIT_SPEC:-}" ]]; then
+    # The kit deliverable: trained net wrapped in the kit's I/O layout (one file).
+    DELIV="$RUN/export/$(cd "$REPO" && "$PY" -c "from robots import obs_spec as o; print(o.load_plan('$KIT_SPEC', '$ROBOT').file_name)")"
+    { "$TOOLS_PY" "$REPO/tools/onnx_io_adapter.py" --onnx="$RUN/export/policy_train_layout.onnx" \
+        --spec="$KIT_SPEC" --robot="$ROBOT" --out="$DELIV" &&
+      "$TOOLS_PY" "$REPO/tools/validate_onnx.py" --onnx="$DELIV" --spec="$KIT_SPEC" \
+        --json="$RUN/export/validate.json"; } || echo "!! kit deliverable FAILED (adapter/validate); see log"
+    stamp "kit deliverable $DELIV"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
-# 6) One row in the shared timing log: the data for the day-of decisions
-#    "how many iterations can we afford" and "scratch or warm start".
+# 6) Auto report: <run>/report.md, one row in runs/timing_log.csv (the data
+#    for "how many iterations can we afford" / "scratch or warm start"; new
+#    columns are appended at the end, old rows stay valid) and one row in
+#    runs/report_log.md.
 # ---------------------------------------------------------------------------
-SUMMARY="$("$PY" "$HERE/summarize_run.py" "$RUN/eval/results.csv")"
-TLOG="$REPO/runs/timing_log.csv"
-[[ -f "$TLOG" ]] || echo "when,host,clip,start_s,end_s,speed,iters,init,branch,commit,device,nworld,train_s,eval_s,$("$PY" "$HERE/summarize_run.py" --header)" > "$TLOG"
-echo "$(date +%F_%T),$(hostname),$NAME,${START_S:-0},${END_S:-},${SPEED:-1.0},$ITERS,${INIT_CKPT:+warm},$BRANCH,$COMMIT,$DEVICE,$NWORLD,$TRAIN_S,$EVAL_S,$SUMMARY" >> "$TLOG"
-echo "== done. timing row appended to $TLOG"
-echo "== $SUMMARY"
+# Stop the usage logger first so usage_summary.json exists for the report.
+if [[ -n "$MON_PID" ]]; then
+  stop_monitor
+  "$PY" -c "import json;s=json.load(open('$RUN/usage_summary.json'));g=lambda k,f:s.get(k,{}).get(f,'?');print(f\"== usage: gpu {g('gpu_util','mean')}% mean, vram max {g('vram_used_mb','max')} MB, power {g('power_w','mean')} W mean, temp max {g('temp_c','max')} C, power-capped {s.get('pct_time_pwr_cap','?')}%, thermal {s.get('pct_time_therm','?')}%, GPU shared {s.get('pct_time_shared_gpu','?')}%\")" || true
+fi
+"$PY" "$HERE/run_report.py" --run="$RUN" --meta \
+  "when=$(date +%F_%T)" "host=$(hostname)" "clip=$NAME" "start_s=${START_S:-0}" \
+  "end_s=${END_S:-}" "speed=${SPEED:-1.0}" "iters=$ITERS" "init=${INIT_CKPT:+warm}" \
+  "branch=$BRANCH" "commit=$COMMIT" "device=$DEVICE" "nworld=$NWORLD" \
+  "train_s=$TRAIN_S" "eval_s=$EVAL_S" "dr=$DR_LABEL" "push_mult=${PUSH_MULT:-}" \
+  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" || echo "!! report failed; see log"
+echo "== done."

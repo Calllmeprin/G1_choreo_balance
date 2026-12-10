@@ -1,0 +1,38 @@
+# REHEARSAL kit A (fake, written 2026-12-10). Robot: G1 23-DoF.
+# Tests the EXPORT-ONLY path: same term SET as our default (with state
+# estimation) but everything else different: term order, names, joint order
+# (grouped by joint type, IsaacLab-style), per-term scales, a different
+# default pose (all zeros), action scale 0.25, plus a kit term the policy
+# ignores. Expected: no retrain, reuse the trained g1_23 checkpoint.
+robot: Unitree G1 23-DoF (rehearsal A)
+our_robot: g1_23
+num_joints: 23
+joint_order: [left_hip_pitch_joint, right_hip_pitch_joint, waist_yaw_joint,
+  left_hip_roll_joint, right_hip_roll_joint, left_shoulder_pitch_joint,
+  right_shoulder_pitch_joint, left_hip_yaw_joint, right_hip_yaw_joint,
+  left_shoulder_roll_joint, right_shoulder_roll_joint, left_knee_joint,
+  right_knee_joint, left_shoulder_yaw_joint, right_shoulder_yaw_joint,
+  left_ankle_pitch_joint, right_ankle_pitch_joint, left_elbow_joint,
+  right_elbow_joint, left_ankle_roll_joint, right_ankle_roll_joint,
+  left_wrist_roll_joint, right_wrist_roll_joint]
+control_hz: 50
+default_joint_pos: 0.0          # kit measures joint_pos relative to zero
+action:
+  dim: 23
+  type: joint_position_offset   # q_target = default (0) + 0.25 * a
+  scale: 0.25
+observations:
+  - {name: base_ang_vel, dim: 3, scale: 0.25}
+  - {name: velocity_commands, dim: 3, ours: ignore}   # locomotion leftover; we never read it
+  - {name: joint_pos, dim: 23}
+  - {name: joint_vel, dim: 23, scale: 0.05}
+  - {name: actions, dim: 23}
+  - {name: motion_command, dim: 46}
+  - {name: anchor_pos, dim: 3}
+  - {name: anchor_ori, dim: 6}
+  - {name: base_lin_vel, dim: 3, scale: 2.0}
+onnx:
+  file_name: policy.onnx
+  max_latency_ms: 20
+  inputs: [{name: observation, dtype: float32, shape: [1, 133]}]
+  outputs: [{name: action, dtype: float32, shape: [1, 23]}]
