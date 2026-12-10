@@ -65,8 +65,11 @@ Nothing below changes a default: a plain `new_clip.sh clip.csv 500` behaves as b
 
 ```bash
 # Sim-to-real DR on top of the task's own (COM, foot friction, pushes, obs noise):
-# action latency 0-20 ms, kp/kd x0.85-1.15, link mass x0.9-1.1 + torso -1..+3 kg,
-# joint friction 0-0.2 Nm, obs noise x1.5. Same obs/action layout -> warm start works.
+# action latency 0-40 ms (0-2 control steps), kp/kd x0.8-1.2, link mass x0.9-1.1 +
+# torso -1..+3 kg, foot friction 0.2-1.25 + joint friction 0-0.2 Nm, obs noise x1.5.
+# Ranges chosen to cover tools/safety_check.py's scenarios. Same obs/action
+# layout -> warm start works.
+DR=robust,cliptargets ...    # + clamp PD targets to the joint range (deploy must clamp too)
 DR=robust pipeline/new_clip.sh clip.csv 1000 warm.pt
 DR=delay,gains pipeline/new_clip.sh ...        # only some parts (pipeline/dr.py)
 
