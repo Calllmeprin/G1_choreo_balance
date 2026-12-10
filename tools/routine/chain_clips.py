@@ -11,7 +11,7 @@ scores the seams (eval/seams.py).
 routine.yaml:
 
   csv_robot: g1_29        # column layout of the CSVs (default g1_29)
-  fps: 30                 # output fps (inputs are resampled to it)
+  fps: 30                 # output fps = 30 (what new_clip.sh assumes); optional
   stance_hold_s: 1.0      # hold the default stance at start and end
   stance_blend_s: 1.5     # stance <-> first/last clip transition
   blend_s: 1.0            # default clip <-> clip transition
@@ -133,7 +133,14 @@ def stance_frame(cfg: robot_config.RobotConfig, xy: np.ndarray,
 def build(routine: dict, base_dir: str = ".") -> tuple[np.ndarray, dict]:
   """Returns (motion array, seams sidecar dict)."""
   cfg = robot_config.load(routine.get("csv_robot", "g1_29"))
-  fps = float(routine.get("fps", 30))
+  fps = float(routine.get("fps", cfg.csv_input_fps))
+  if abs(fps - cfg.csv_input_fps) > 1e-9:
+    # new_clip.sh/prep_motion read every CSV at the robot's csv_input_fps and
+    # eval/seams.py maps seams with that rate: a 50 fps routine would train
+    # 1.67x slow and score the wrong seconds, with no error anywhere.
+    raise ValueError(f"routine fps {fps:g} != {cfg.csv_input_fps:g}, the rate"
+                     " pipeline/new_clip.sh assumes for every CSV. Leave `fps` out"
+                     " (inputs are resampled; per-clip source rates go in clips[].fps)")
   hold_n = int(round(float(routine.get("stance_hold_s", 1.0)) * fps))
   st_blend_n = int(round(float(routine.get("stance_blend_s", 1.5)) * fps))
   def_blend_s = float(routine.get("blend_s", 1.0))
@@ -204,13 +211,13 @@ def main(argv: list[str] | None = None) -> None:
   ap.add_argument("routine", help="routine YAML")
   ap.add_argument("--out", required=True, help="output CSV path")
   a = ap.parse_args(argv)
-  with open(a.routine) as f:
+  with open(a.routine, encoding="utf-8") as f:
     routine = yaml.safe_load(f)
   motion, side = build(routine, os.path.dirname(os.path.abspath(a.routine)))
   os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
   np.savetxt(a.out, motion, delimiter=",", fmt="%.6f")
   side_path = os.path.splitext(a.out)[0] + ".seams.json"
-  with open(side_path, "w") as f:
+  with open(side_path, "w", encoding="utf-8") as f:
     json.dump(side, f, indent=2)
   print(f"wrote {a.out} ({motion.shape[0]} frames, {side['duration_s']:.1f} s)"
         f" and {side_path} (seams at {side['seams_s']})")

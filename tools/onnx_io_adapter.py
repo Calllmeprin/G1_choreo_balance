@@ -115,7 +115,22 @@ def adapt(model: onnx.ModelProto, plan: obs_spec.Plan) -> onnx.ModelProto:
   del g.value_info[:]
   model.doc_string = (f"{model.doc_string} | kit I/O adapter from"
                       f" {os.path.basename(plan.spec_path)} (tools/onnx_io_adapter.py)")
+  # Machine-readable mark: tools that build OUR observation layout
+  # (safety_check, sim2sim) read it and refuse this file instead of feeding a
+  # same-width but reordered/rescaled input (a meaningless verdict).
+  set_layout_meta(model, LAYOUT_KIT, os.path.basename(plan.spec_path))
   return model
+
+
+LAYOUT_KEY = "bearhuss.obs_layout"     # "kit" = organizer layout, not ours
+LAYOUT_KIT = "kit"
+DOC_MARK = "kit I/O adapter from"      # older adapter files: doc_string only
+
+
+def set_layout_meta(model: onnx.ModelProto, layout: str, spec: str) -> None:
+  props = {p.key: p.value for p in model.metadata_props}
+  props.update({LAYOUT_KEY: layout, LAYOUT_KEY + ".spec": spec})
+  helper.set_model_props(model, props)   # replaces the list with `props`
 
 
 def equivalence(original: onnx.ModelProto, adapted: onnx.ModelProto,

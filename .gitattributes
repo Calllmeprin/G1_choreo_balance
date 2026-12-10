@@ -1,0 +1,5 @@
+# Windows clones (core.autocrlf=true) must not turn shell scripts / patches
+# into CRLF: bash then fails with "$'\r': command not found" and `git apply`
+# / `git am` of patches/playground rejects the hunks.
+*.sh     text eol=lf
+*.patch  -text

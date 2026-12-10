@@ -119,6 +119,64 @@ def last_action_slice(terms: list[tuple[str, int, int]]) -> tuple[int, int]:
   return found
 
 
+def find_run_dr_json(checkpoint: str, levels: int = 3) -> str | None:
+  """dr.json that new_clip.sh wrote for the run this checkpoint came from.
+
+  Checkpoints live in <run>/train/[<sub>/]model_N.pt; dr.json in <run>/.
+  """
+  d = os.path.dirname(os.path.abspath(checkpoint))
+  for _ in range(levels):
+    p = os.path.join(d, "dr.json")
+    if os.path.exists(p):
+      return p
+    d = os.path.dirname(d)
+  return None
+
+
+def resolve_contract(checkpoint: str, override: str | None = None
+                     ) -> tuple[str, str]:
+  """(contract spec string, where it came from). Raises ValueError on a clash.
+
+  Order: --contract override, else $DR_CONTRACT (new_clip.sh always sets it),
+  else the run's dr.json. When both $DR_CONTRACT and dr.json exist they must
+  agree, and the trained low-pass alpha must equal dr.RANGES.lpf_alpha.
+  """
+  import dr  # pipeline/dr.py  # pylint: disable=g-import-not-at-top
+  path = find_run_dr_json(checkpoint)
+  trained, alpha = None, None
+  if path:
+    with open(path, encoding="utf-8") as f:
+      d = json.load(f)
+    trained = dr.contract_of(dr.parse_spec(",".join(d.get("components", []))))
+    alpha = d.get("lpf_alpha")
+  if override is not None:
+    comps = dr.contract_of(dr.parse_spec(override))
+    if trained is not None and comps != trained:
+      print(f"[export] WARNING: --contract {override!r} overrides {path}"
+            f" ({','.join(trained) or 'none'})", file=sys.stderr)
+    return ",".join(comps), "--contract"
+  env = os.environ.get("DR_CONTRACT")
+  if env is not None:
+    comps = dr.contract_of(dr.parse_spec(env))
+    if trained is not None and comps != trained:
+      raise ValueError(
+          f"DR_CONTRACT={env!r} but {path} says the checkpoint was trained with"
+          f" {','.join(trained) or 'no contract'}. Unset DR_CONTRACT (the run's"
+          " dr.json is used) or pass --contract on purpose.")
+    src = "$DR_CONTRACT"
+  elif trained is not None:
+    comps, src = trained, path
+  else:
+    print(f"[export] no dr.json next to {checkpoint}: assuming NO lpf/cliptargets"
+          " contract. If it was trained with DR=...lpf, pass --contract=lpf.",
+          file=sys.stderr)
+    comps, src = (), "default (no dr.json)"
+  if "lpf" in comps and alpha is not None and abs(alpha - dr.RANGES.lpf_alpha) > 1e-9:
+    raise ValueError(f"{path}: trained with lpf_alpha={alpha}, pipeline/dr.py now"
+                     f" has {dr.RANGES.lpf_alpha}; the baked filter would differ")
+  return ",".join(comps), src
+
+
 def contract_params(nj: int, la: tuple[int, int] | None = None) -> dict | None:
   """alpha / action bounds from $DR_CONTRACT, or None if there is none.
 
@@ -222,6 +280,10 @@ def main() -> int:
   p.add_argument("--no_state_estimation", action="store_true",
                  help="Set if the checkpoint was trained with"
                       " has_state_estimation=False.")
+  p.add_argument("--contract", default=None,
+                 help="policy contract to bake (lpf / cliptargets / none)."
+                      " Default: $DR_CONTRACT, else the checkpoint run's dr.json."
+                      " Only to override a wrong dr.json on purpose.")
   args = p.parse_args()
 
   import torch  # pylint: disable=g-import-not-at-top
@@ -232,6 +294,25 @@ def main() -> int:
   robot = robot_config.load(args.robot)
   robot_config.apply_playground_env(robot)  # error if it disagrees with $ROBOT
   os.makedirs(args.out_dir, exist_ok=True)
+  global _OUT_DIR  # pylint: disable=global-statement
+  _OUT_DIR = args.out_dir
+  marker = os.path.join(args.out_dir, FAILED_MARKER)
+  if os.path.exists(marker):
+    os.remove(marker)   # a re-export into the same folder starts clean
+
+  # --- 0a) Policy contract (lpf / cliptargets) of THIS checkpoint. It must be
+  #     known before the env is built (benchmark._build_env reads
+  #     $DR_CONTRACT). A hand-run export of an lpf-trained checkpoint without
+  #     DR_CONTRACT used to drop the filter silently: parity still passed
+  #     (both sides unfiltered) but the robot fed back raw actions as the
+  #     "last action" the policy was trained to see filtered.
+  try:
+    spec_c, src_c = resolve_contract(args.checkpoint, args.contract)
+  except ValueError as e:
+    print(f"[export] {e}", file=sys.stderr)
+    return 2
+  os.environ["DR_CONTRACT"] = spec_c
+  print(f"[export] policy contract: {spec_c or 'none'} ({src_c})")
 
   # --- 0) Organizer obs spec: build the env in its training layout. ---
   plan = None
@@ -391,5 +472,23 @@ def main() -> int:
   return 0 if max_diff < 1e-4 else 4
 
 
+FAILED_MARKER = "EXPORT_FAILED.txt"
+_OUT_DIR = None
+
+
+def _main_with_marker() -> int:
+  """main(); on a non-zero exit leaves EXPORT_FAILED.txt in --out_dir.
+
+  tools/safety_check.py refuses an ONNX next to that file: after a failed
+  parity / config / contract check the files are still there and look fine.
+  """
+  rc = main()
+  if rc and _OUT_DIR:
+    with open(os.path.join(_OUT_DIR, FAILED_MARKER), "w", encoding="utf-8") as f:
+      f.write(f"pipeline/export_policy.py exited {rc}. Do NOT ship anything from"
+              " this folder; see the export log.\n")
+  return rc
+
+
 if __name__ == "__main__":
-  sys.exit(main())
+  sys.exit(_main_with_marker())
