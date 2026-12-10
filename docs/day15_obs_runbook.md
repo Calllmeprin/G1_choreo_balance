@@ -103,8 +103,26 @@ $TOOLS_PY tools/validate_onnx.py --onnx <run>/export/<file> \
 ```
 
 `PASS` = one self-contained file, kit names/shapes/dtypes, finite and
-deterministic, CPU latency in budget. Then the safety validator and sim2sim
-(other workstreams) on the same file, then submit.
+deterministic, CPU latency in budget. Then the safety gate on the
+TRAINING-layout file of the same export (it builds our obs, not the kit's;
+`tools/onnx_io_adapter.py` already proved the kit file = adapter + this net):
+
+```bash
+$TOOLS_PY tools/safety_check.py --robot <robot> \
+  --onnx <run>/export/policy_train_layout.onnx --motion <run>/ref.npz \
+  --train_xml runs/mjcf/<robot>_mjcf/<robot>_scene.xml --out_dir <run>/safety
+```
+
+It reads `obs_plan.json` next to the file (history, clipping, extra terms) and
+refuses the kit file itself (exit 2) instead of feeding it the wrong layout.
+
+With a policy contract (`DR=...,lpf` / `cliptargets`) the low-pass is baked
+into `policy_train_layout.onnx` BEFORE the adapter wraps it, at the newest
+`last_action` frame of the kit's training layout (not "the last nj values":
+kit extras such as projected_gravity come after it). `deploy_spec.json`
+`policy_contract.last_action_start/end` says where; export exits 6 if the
+env's applied action does not show up there next step. The kit runtime just
+feeds the kit output back as its last action.
 
 ## 7. If something is off
 
@@ -116,13 +134,15 @@ deterministic, CPU latency in budget. Then the safety validator and sim2sim
 | `policy input width N != training layout M` | checkpoint not trained with this kit (or with the wrong default layout) |
 | survival low after training | same as without a kit: more iterations, check the clip; compare with a default-layout run of the same clip |
 | `OBS_SPEC is set without KIT_SPEC` | `unset OBS_SPEC` (left over in the shell) |
+| export exit 6 `POLICY CONTRACT SLICE WRONG` | the last_action slice is off for this layout; do not ship, report the deploy_spec.json |
+| `safety_check`: `sits next to obs_plan.json` | point it at `policy_train_layout.onnx` |
 
 ## Rehearsal results (10-11 Dec)
 
 | Kit | Path | Spec -> plan | CPU smoke | Train | Eval+render | Export+adapter+validate | Total machine time |
 |---|---|---|---|---|---|---|---|
 | A g1_23 reorder/scales | export-only | <1 s | ~10 s | - | - | 13 s | ~25 s |
-| B g1_23 no-SE + gravity + history 4 | retrain | <1 s | ~10 s | TBD | TBD | TBD | TBD |
+| B g1_23 no-SE + gravity + history 4 | retrain | <1 s | ~10 s | CPU smoke 2 iters x 16 envs + `DR=robust,smooth,lpf`: OK | OK (CPU, 2 s) | OK, contract baked at obs[343:366], validate PASS | ~1 min CPU smoke (11 Dec, integration branch) |
 | C r1 frame-major + xyzw + absolute | retrain | <1 s | ~10 s | TBD | TBD | TBD | TBD |
 
 Budget per spec (retrain path): kit file 20-40 min + checks 5 min + 3000
