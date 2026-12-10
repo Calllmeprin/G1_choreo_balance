@@ -47,6 +47,9 @@ if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
 else
   log "no working nvidia-smi (fine inside 'docker build'; NOT fine for training)"
 fi
+if [[ -n "$CC" ]] && (( $(awk -v c="$CC" 'BEGIN{printf "%d", c*10}') < 75 )); then
+  die "GPU compute capability $CC < 7.5 (V100/P100/K80): no torch build here has kernels for it. Use T4/A10G/L4/A100 or newer."
+fi
 if [[ "$FLAVOR" == auto ]]; then
   [[ -n "$DRV" ]] || die "--flavor auto needs a GPU; pass --flavor cu12 or cu13"
   major="${DRV%%.*}"

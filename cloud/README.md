@@ -17,9 +17,39 @@ bh train ~/clips/new.csv 500 ~/bearhuss/ckpt/logs/dance20s_w1/model_2999.pt     
 SSH_OPTS="-i ~/.ssh/aws.pem" cloud/sync_from_remote.sh ubuntu@<host>   # -> remote_runs/<host>/
 ```
 
+**Fresh-machine test (for a teammate, times boot → training):**
+
+```bash
+# 0) note the time; machine has an NVIDIA driver (nvidia-smi works)
+tar xf bearhuss_bundle_*.tar
+bash bearhuss_bundle/install.sh              # Docker if usable, else native; ends with SMOKE ALL PASS
+source ~/bearhuss/env.sh
+time bh train ~/bearhuss/ckpt/motions/walk1_subject1.csv 50     # native
+time bh train /opt/bearhuss/ckpt/motions/walk1_subject1.csv 50  # Docker (path inside the image)
+ls ~/bearhuss/runs/                          # checkpoints, eval CSV, demo.mp4, timing_log.csv
+```
+With a prebuilt registry image, replace the install line with `BH_IMAGE=<image> bash bearhuss_bundle/install.sh --docker`.
+
+Playground version: branch **`ness-w1` at `a475ac3`** (the reward branch we actually train with; `e8fd2fb` in the top README is the older baseline commit).
+
 `bh help` lists the verbs: `train` (= `pipeline/new_clip.sh`, same env vars: `NO_SE EXPORT NWORLD SEED START_S END_S SPEED FORCE ROBOT`), `smoke`, `gpu`, `validate` (ONNX), `check-interface`, `export`, `ckpt`, `py`, `shell`. They are the same in Docker and native mode.
 
 If the organizers' host has no ssh from outside (web console only), copy the tar any way you can and run `tar xf bearhuss_bundle.tar && bash bearhuss_bundle/install.sh`.
+
+## Starter-kit extra dependencies
+
+`bh pip install <pkg>` or `bh pip install -r starter_kit_requirements.txt`. By default it is constrained to our current pins, so it fails loudly instead of silently changing torch/mujoco/numpy; `BH_PIN=0 bh pip install ...` allows changes. In Docker mode it rebuilds the local image on top of itself, so the package stays installed.
+
+## No Docker (SageMaker / Jupyter / no root)
+
+`install.sh` falls back to `bootstrap.sh` automatically (or `--native`). It needs no root: Python 3.12 comes from uv (into `~/bearhuss/python`), system packages are skipped if `sudo` is unavailable (training is fine; only the video needs libEGL or OSMesa). For a plain `pip` fallback the exact frozen lists are `requirements/lock-cu12.txt` and `lock-cu13.txt` (Python 3.12):
+
+```bash
+python3.12 -m venv .venv && . .venv/bin/activate
+pip install --no-deps --find-links bearhuss_bundle/wheelhouse \
+    --extra-index-url https://download.pytorch.org/whl/cu129 -r bearhuss_bundle/repo/cloud/requirements/lock-cu12.txt
+pip install --no-deps -e bearhuss_bundle/playground -e bearhuss_bundle/playground/third_party/reaf_sim
+```
 
 ## What `install.sh` does
 
@@ -42,7 +72,9 @@ Rule: driver ≥ 580 and sm ≥ 7.5 → `cu13`, else driver ≥ 525 → `cu12`, 
 - Why not one build for all: CUDA 13 wheels refuse drivers older than 580, and we cannot know the AMI's driver before 15 Dec. CUDA 12.9 wheels run on any driver ≥ 525 and still contain Blackwell (sm_120) kernels.
 - Why torch 2.13 for cu12: 2.15 (laptop) exists only as a CUDA 13 build. 2.13 is the newest cu129 build, and it is exactly what Playground's own `pyproject.toml` pins for its `cu12` group (`torch<2.14`, cu129 index).
 - Everything else (mujoco 4.0.2.dev1032121181, mujoco_warp f712636, rsl-rl 5.4.2, numpy, onnx...) is pinned to the laptop's versions in both flavours (`requirements/base.txt`, installed `--no-deps`).
-- V100 (sm_70, p3 instances): CUDA 13 dropped it, so it always gets `cu12`. Not tested.
+- Why not an `nvidia/cuda` base image: the CUDA in the image would have to be no newer than the host driver, which we cannot know in advance. With a plain base the only requirement is the driver minimum in the table, and `--gpus all` (NVIDIA Container Toolkit) injects the host's driver libraries, including EGL for headless rendering (`MUJOCO_GL=egl`; `osmesa` also installed as a fallback).
+- Menagerie robot assets: Playground git-clones them on first use. The bundle ships the laptop's cache (`playground/.local`), so the host needs no GitHub access for this.
+- V100 (sm_70, p3 instances) is **not supported**: neither torch build has sm_70 kernels (checked: both list sm_75 … sm_120). K80/P100 neither. Ask for g4dn (T4), g5 (A10G), g6 (L4), p4 (A100) or newer.
 
 ## What the bundle contains (`make_bundle.sh`)
 

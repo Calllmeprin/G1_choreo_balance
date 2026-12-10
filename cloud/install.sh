@@ -35,6 +35,7 @@ docker_gpu_ok || { echo "!! docker cannot see the GPU (NVIDIA Container Toolkit 
 if [[ "$FLAVOR" == auto ]]; then
   drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)"; major="${drv%%.*}"
   cc="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1)"; cc10="$(awk -v c="$cc" 'BEGIN{printf "%d", c*10}')"
+  (( cc10 >= 75 )) || { echo "!! compute capability $cc < 7.5 (V100/P100): unsupported GPU"; exit 1; }
   if (( major >= 580 && cc10 >= 75 )); then FLAVOR=cu13; elif (( major >= 525 )); then FLAVOR=cu12
   else echo "!! driver $drv < 525 unsupported"; exit 1; fi
 fi

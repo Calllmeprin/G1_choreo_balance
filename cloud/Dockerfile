@@ -4,7 +4,7 @@
 # Plain ubuntu base, not nvidia/cuda: torch and warp wheels carry their own CUDA runtime,
 # and the driver (libcuda, libEGL_nvidia) is injected by the NVIDIA Container Toolkit at
 # `docker run --gpus all`. So one image works on any host driver that its FLAVOR supports:
-#   cu12 -> driver >= 525 (T4, A10G, L4, A100, H100, V100?, Blackwell)   <- default, universal
+#   cu12 -> driver >= 525 (T4, A10G, L4, A100, H100, Blackwell; sm >= 7.5)   <- universal
 #   cu13 -> driver >= 580 and sm >= 7.5 (bit-identical to the training laptop)
 FROM ubuntu:24.04
 ARG FLAVOR=cu12
