@@ -1,7 +1,7 @@
 From 66f89812dbb23c7fa4c270f821a9c7524632695a Mon Sep 17 00:00:00 2001
 From: ness <noreply@local>
 Date: Thu, 10 Dec 2026 17:35:51 +0700
-Subject: [PATCH 3/3] G1_VARIANT=r1: Unitree R1 from Unitree's official MJCF
+Subject: [PATCH 3/4] G1_VARIANT=r1: Unitree R1 from Unitree's official MJCF
  (24 real joints), converted to G1 conventions; task hand bodies from device;
  csv_to_npz scales root for shorter legs
 

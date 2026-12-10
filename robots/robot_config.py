@@ -266,8 +266,13 @@ def map_csv_columns(motion: "Any", cfg: RobotConfig) -> "Any":
   src = load(cfg.csv_source_robot)
   if motion.shape[1] != src.csv_num_cols:
     return motion  # caller reports the width error
-  idx = [7 + src.joint_names.index(j) for j in cfg.joint_names]
-  return motion[:, list(range(7)) + idx]
+  import numpy as np  # pylint: disable=g-import-not-at-top
+  out = np.zeros((motion.shape[0], cfg.csv_num_cols), dtype=motion.dtype)
+  out[:, :7] = motion[:, :7]
+  for i, j in enumerate(cfg.joint_names):
+    if j in src.joint_names:  # joints the source lacks (R1 head) stay at 0
+      out[:, 7 + i] = motion[:, 7 + src.joint_names.index(j)]
+  return out
 
 
 def check_against_playground(cfg: RobotConfig, tol: float = 1e-9) -> list[str]:
