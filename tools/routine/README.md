@@ -50,3 +50,13 @@ Rules that make a routine trainable and safe:
   re-anchored, not teleported); blend >= 1 s between two different motions
 - run `pipeline/prep_motion.py --lint_only` on it: low root / tilt / fast spin
   flags are where training fails first
+
+## Smarter transitions (opt-in)
+
+`match: {search_s: 2.0}`, `blend_s: auto`, `blend: hermite` (routine-wide or
+per clip, details in the `chain_clips.py` docstring; example
+`example_routine_smart.yaml`). `--compare` prints reference-side seam metrics
+against the fixed 1 s min-jerk build. On routine_a: peak joint acceleration
+inside the 3 clip-to-clip blends 113 / 80 / 72 -> 11 / 42 / 35 rad/s^2, root
+speed peak 1.40 -> 0.08 m/s at the first join; ~6 s of material is dropped.
+Not trained on yet. Without the new keys the output is byte-identical.
