@@ -1,0 +1,10 @@
+# Example routine for tools/routine/chain_clips.py (paths are on NUBNIB).
+# Two short pieces: dance1 (first 6 s) then 4 s of walking, stance at both ends.
+csv_robot: g1_29
+fps: 30
+stance_hold_s: 1.0
+stance_blend_s: 1.5
+blend_s: 1.0
+clips:
+  - {csv: ~/g1_choreo_balance/motions/dance1_first20s.csv, start_s: 0, end_s: 6}
+  - {csv: ~/g1_choreo_balance/motions/walk1_subject1.csv, start_s: 2, end_s: 6, blend_s: 1.2}

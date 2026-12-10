@@ -22,25 +22,12 @@ import sys
 from typing import Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from robots import obs_spec  # pylint: disable=g-import-not-at-top,wrong-import-position
 from robots import robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
 
-# Organizer names we might see -> our actor_obs term name. Extend on the day.
-OBS_ALIASES = {
-    "command": "command", "motion_command": "command", "ref_joint": "command",
-    "ref_joint_pos_vel": "command",
-    "motion_anchor_pos_b": "motion_anchor_pos_b", "anchor_pos": "motion_anchor_pos_b",
-    "ref_torso_pos": "motion_anchor_pos_b",
-    "motion_anchor_ori_b": "motion_anchor_ori_b", "anchor_ori": "motion_anchor_ori_b",
-    "ref_torso_ori": "motion_anchor_ori_b",
-    "base_lin_vel": "base_lin_vel", "lin_vel": "base_lin_vel",
-    "base_ang_vel": "base_ang_vel", "ang_vel": "base_ang_vel", "gyro": "base_ang_vel",
-    "imu_ang_vel": "base_ang_vel",
-    "joint_pos_rel": "joint_pos_rel", "joint_pos": "joint_pos_rel", "dof_pos": "joint_pos_rel",
-    "qpos": "joint_pos_rel",
-    "joint_vel": "joint_vel", "dof_vel": "joint_vel", "qvel": "joint_vel",
-    "last_action": "last_action", "last_actions": "last_action",
-    "prev_action": "last_action", "actions": "last_action", "action": "last_action",
-}
+# Organizer names -> our actor_obs term: one table, shared with the obs-spec
+# compiler (robots/obs_spec.py). A kit term's own `ours:` key wins.
+OBS_ALIASES = obs_spec.ALIASES
 
 
 class Report:
@@ -145,8 +132,8 @@ def check(robot: robot_config.RobotConfig, spec: dict,
     if d["reordered"]:
       rep.add(sec, "MISMATCH", f"same joints, different order (first few:"
               f" {d['reordered'][:5]})",
-              "permute obs joint blocks + action at export, or reorder the config"
-              " (re-export only; no retraining if the set is identical)")
+              "export-only: tools/onnx_io_adapter.py permutes obs joint blocks +"
+              " actions inside the ONNX (no retraining if the set is identical)")
     if not any(d.values()):
       rep.add(sec, "OK", "joint names and order identical")
   else:
@@ -212,9 +199,11 @@ def check(robot: robot_config.RobotConfig, spec: dict,
     ours_by = dict(ours_layout)
     mapped = []
     for o in obs:
-      ours_name = OBS_ALIASES.get(o["name"], o["name"])
+      ours_name = o.get("ours") or OBS_ALIASES.get(o["name"], o["name"])
       mapped.append(ours_name)
-      if ours_name not in ours_by:
+      if ours_name == obs_spec.IGNORE:
+        rep.add(sec, "INFO", f"kit term '{o['name']}' ({o['dim']}) is ignored by the policy")
+      elif ours_name not in ours_by:
         rep.add(sec, "MISMATCH", f"kit term '{o['name']}' ({o['dim']}) has no"
                 " counterpart in our obs", "add it to the task's actor obs + config, retrain")
       elif ours_by[ours_name] != int(o["dim"]):
@@ -230,8 +219,8 @@ def check(robot: robot_config.RobotConfig, spec: dict,
     shared_ours = [n for n, _ in ours_layout if n in mapped]
     if shared_kit != shared_ours:
       rep.add(sec, "MISMATCH", f"term order differs: kit {shared_kit} vs ours {shared_ours}",
-              "reorder concatenation (export-time permutation is enough if the"
-              " set and sizes are identical)")
+              "export-only: robots/obs_spec.py + tools/onnx_io_adapter.py permute"
+              " it inside the ONNX (no retrain if the set and sizes are identical)")
     noise = [o["name"] for o in obs if o.get("normalized_by_kit")]
     if noise:
       rep.add(sec, "INFO", f"kit normalizes {noise} itself; our ONNX already"

@@ -1,0 +1,188 @@
+From 4db91a286f2641aedf14762397d8085ddbdefdec Mon Sep 17 00:00:00 2001
+From: ness <noreply@local>
+Date: Thu, 10 Dec 2026 22:00:46 +0700
+Subject: [PATCH 4/5] G1_VARIANT=r1_26: R1 with head pitch/yaw (26 DoF, Unitree
+ SDK order) from unitree_ros r1_a5.urdf; csv_to_npz zero-fills joints a G1
+ clip lacks
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ mujoco_playground/robots/g1/sim/device.py     | 39 +++++++++++++---
+ mujoco_playground/robots/g1/sim/scene.py      | 44 ++++++++++++++++++-
+ .../tasks/whole_body/tracking/csv_to_npz.py   | 17 ++++---
+ 3 files changed, 87 insertions(+), 13 deletions(-)
+
+diff --git a/mujoco_playground/robots/g1/sim/device.py b/mujoco_playground/robots/g1/sim/device.py
+index 42e3131..5293701 100644
+--- a/mujoco_playground/robots/g1/sim/device.py
++++ b/mujoco_playground/robots/g1/sim/device.py
+@@ -28,6 +28,11 @@ at import time (set it before importing mujoco_playground):
+                 this module's conventions (collision names, IMU sensors,
+                 PD actuators). Gains use the file's armature (0.01) and the
+                 joints' actuatorfrcrange as effort limits.
++  r1_26         R1 with the 2 head joints (26 DoF = Unitree SDK R1_NUM_MOTOR).
++                Unitree's MJCF has the head welded to the torso; scene.py adds
++                head_pitch/head_yaw with the kinematics, limits and masses of
++                Unitree's official r1_a5.urdf (unitree_ros), moving the head
++                mass out of the torso. Joint order = SDK order (head last).
+ """
+ 
+ import dataclasses
+@@ -187,8 +192,10 @@ JOINT_NAMES: tuple[str, ...] = (
+ )
+ 
+ G1_VARIANT = os.environ.get("G1_VARIANT", "29")
+-if G1_VARIANT not in ("29", "23", "r1"):
+-  raise ValueError(f"G1_VARIANT must be 29, 23 or r1, got {G1_VARIANT!r}")
++if G1_VARIANT not in ("29", "23", "r1", "r1_26"):
++  raise ValueError(
++      f"G1_VARIANT must be 29, 23, r1 or r1_26, got {G1_VARIANT!r}")
++IS_R1 = G1_VARIANT in ("r1", "r1_26")
+ 
+ # Joints that exist in g1_mjlab.xml but not on the 23-DoF robot.
+ REMOVED_JOINTS_23: tuple[str, ...] = (
+@@ -272,15 +279,33 @@ R1_ACTUATOR_GROUPS: tuple[PositionActuatorGroup, ...] = (
+     ),
+ )
+ 
++# R1 head (from unitree_ros/robots/r1_a5_description/r1_a5.urdf, BSD-3).
++R1_HEAD_JOINT_NAMES: tuple[str, ...] = ("head_pitch_joint", "head_yaw_joint")
++R1_HEAD_ACTUATOR_GROUPS: tuple[PositionActuatorGroup, ...] = (
++    PositionActuatorGroup(
++        target_names_expr=("head_pitch_joint",),
++        stiffness=R1_STIFFNESS, damping=R1_DAMPING, effort_limit=33.0,
++        armature=R1_ARMATURE,
++    ),
++    PositionActuatorGroup(
++        target_names_expr=("head_yaw_joint",),
++        stiffness=R1_STIFFNESS, damping=R1_DAMPING, effort_limit=0.86,
++        armature=R1_ARMATURE,
++    ),
++)
++
+ if G1_VARIANT == "23":
+   REMOVED_JOINTS: tuple[str, ...] = REMOVED_JOINTS_23
+-elif G1_VARIANT == "r1":
++elif IS_R1:
+   REMOVED_JOINTS = R1_DUMMY_JOINTS
+   G1_ACTUATOR_GROUPS = R1_ACTUATOR_GROUPS
+ else:
+   REMOVED_JOINTS = ()
+-if G1_VARIANT == "r1":
+-  JOINT_NAMES = R1_JOINT_NAMES
++if G1_VARIANT == "r1_26":
++  G1_ACTUATOR_GROUPS = R1_ACTUATOR_GROUPS + R1_HEAD_ACTUATOR_GROUPS
++if IS_R1:
++  JOINT_NAMES = R1_JOINT_NAMES + (
++      R1_HEAD_JOINT_NAMES if G1_VARIANT == "r1_26" else ())
+ else:
+   JOINT_NAMES = tuple(n for n in JOINT_NAMES if n not in REMOVED_JOINTS)
+ 
+@@ -299,7 +324,7 @@ ACTION_SCALE_VECTOR: list[float] = [G1_ACTION_SCALE[n] for n in JOINT_NAMES]
+ ##
+ 
+ KNEES_BENT_ROOT_POS = (0.0, 0.0, 0.76)
+-if G1_VARIANT == "r1":
++if IS_R1:
+   # Feet on the ground in the bent-knee pose (computed with forward
+   # kinematics of the converted R1 model, 2026-12-10).
+   KNEES_BENT_ROOT_POS = (0.0, 0.0, 0.71)
+@@ -346,7 +371,7 @@ HAND_BODY_NAMES: tuple[str, str] = ("left_wrist_yaw_link", "right_wrist_yaw_link
+ # pelvis-to-sole ratio so feet stay on the ground and steps keep their length.
+ CSV_ROOT_SCALE = 1.0
+ 
+-if G1_VARIANT == "r1":
++if IS_R1:
+   R1_MJCF_COMMIT = "1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d"
+   G1_XML_URI = (
+       "github:unitreerobotics/unitree_mujoco/unitree_robots/r1/R1_C++.xml"
+diff --git a/mujoco_playground/robots/g1/sim/scene.py b/mujoco_playground/robots/g1/sim/scene.py
+index 728c78e..6f58747 100644
+--- a/mujoco_playground/robots/g1/sim/scene.py
++++ b/mujoco_playground/robots/g1/sim/scene.py
+@@ -190,11 +190,53 @@ def _convert_r1(spec: mujoco.MjSpec) -> None:
+                   objname="imu")
+ 
+ 
++# Head links from unitree_ros r1_a5.urdf (joint origins relative to the
++# parent link frame, which for head_pitch is the torso / waist_yaw link).
++_R1_HEAD = (
++    # body, parent, pos, axis, range, mass, com, mesh
++    ("head_pitch_link", "torso_link", (-0.006, 0.03155, 0.255), (0, 1, 0),
++     (-0.62832, 0.62832), 0.50391253,
++     (-0.00006956, -0.03077972, 0.08058589), "head_pitch_link"),
++    ("head_yaw_link", "head_pitch_link", (0.0010126, -0.03155, 0.1165),
++     (0, 0, 1), (-2.0071, 2.0071), 0.71432240,
++     (0.02211657, -0.00004725, 0.00199411), "head_yaw_link"),
++)
++
++
++def _add_r1_head(spec: mujoco.MjSpec) -> None:
++  """Turns the R1's welded head into head_pitch/head_yaw (G1_VARIANT=r1_26).
++
++  The head meshes move from torso_link into the new bodies (same world pose)
++  and the head mass (1.218 kg) moves out of the torso's inertial, so total
++  mass is unchanged. Head inertia is approximated as a 5 cm sphere.
++  """
++  torso = spec.body("torso_link")
++  for geom in list(torso.geoms):
++    if geom.meshname in ("head_pitch_link", "head_yaw_link"):
++      spec.delete(geom)
++  head_mass = sum(h[5] for h in _R1_HEAD)
++  torso.mass = torso.mass - head_mass
++  for name, parent, pos, axis, rng, mass, com, mesh in _R1_HEAD:
++    body = spec.body(parent).add_body(name=name, pos=list(pos))
++    body.mass = mass
++    body.ipos = list(com)
++    i = 0.4 * mass * 0.05**2
++    body.inertia = [i, i, i]
++    body.explicitinertial = True
++    body.add_joint(name=name.replace("_link", "_joint"),
++                   type=mujoco.mjtJoint.mjJNT_HINGE, axis=list(axis),
++                   range=list(rng))
++    body.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh,
++                  contype=0, conaffinity=0, group=1, density=0)
++
++
+ def g1_robot_spec(xml_uri: str | None = None) -> mujoco.MjSpec:
+   """Builds the G1 robot MjSpec with collision, actuators, and keyframe."""
+   spec = asset.get(xml_uri or device.G1_XML_URI).spec()
+-  if device.G1_VARIANT == "r1":
++  if device.IS_R1:
+     _convert_r1(spec)
++    if device.G1_VARIANT == "r1_26":
++      _add_r1_head(spec)
+   else:
+     _remove_joints(spec)
+   _apply_full_collision(spec)
+diff --git a/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py b/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
+index 7dd550b..bfe530e 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
++++ b/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
+@@ -61,11 +61,18 @@ def _select_joint_columns(joint_pos: np.ndarray) -> np.ndarray:
+   n = joint_pos.shape[1]
+   if n == g1_device.NUM_JOINTS:
+     return joint_pos
+-  if n == len(_CSV_29_ORDER) and g1_device.REMOVED_JOINTS:
+-    keep = [_CSV_29_ORDER.index(j) for j in g1_device.JOINT_NAMES]
+-    print(f"CSV has {n} joints; keeping the {len(keep)} of G1_VARIANT="
+-          f"{g1_device.G1_VARIANT} (dropped {list(g1_device.REMOVED_JOINTS)})")
+-    return joint_pos[:, keep]
++  if n == len(_CSV_29_ORDER) and g1_device.JOINT_NAMES != _CSV_29_ORDER:
++    out = np.zeros((joint_pos.shape[0], g1_device.NUM_JOINTS))
++    missing = []
++    for i, j in enumerate(g1_device.JOINT_NAMES):
++      if j in _CSV_29_ORDER:
++        out[:, i] = joint_pos[:, _CSV_29_ORDER.index(j)]
++      else:
++        missing.append(j)  # e.g. R1 head: not in G1 clips, held at 0
++    print(f"CSV has {n} joints; mapped by name to the {g1_device.NUM_JOINTS}"
++          f" of G1_VARIANT={g1_device.G1_VARIANT} (dropped"
++          f" {list(g1_device.REMOVED_JOINTS)}, zero-filled {missing})")
++    return out
+   raise ValueError(
+       f"CSV has {n} joint columns but the G1_VARIANT={g1_device.G1_VARIANT}"
+       f" model has {g1_device.NUM_JOINTS}. Refusing to truncate or pad.")
+-- 
+2.43.0
+

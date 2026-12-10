@@ -59,18 +59,53 @@ python pipeline/prep_motion.py --input_csv=clip.csv --out_dir=/tmp/x --lint_only
 python -m pytest pipeline/test_pipeline_logic.py -v
 ```
 
+## Robustness, routines and the auto report (opt-in, 11 Dec)
+
+Nothing below changes a default: a plain `new_clip.sh clip.csv 500` behaves as before.
+
+```bash
+# Sim-to-real DR on top of the task's own (COM, foot friction, pushes, obs noise):
+# action latency 0-40 ms (0-2 control steps), kp/kd x0.8-1.2, link mass x0.9-1.1 +
+# torso -1..+3 kg, foot friction 0.2-1.25 + joint friction 0-0.2 Nm, obs noise x1.5.
+# Ranges chosen to cover tools/safety_check.py's scenarios. Same obs/action
+# layout -> warm start works.
+DR=robust,cliptargets ...    # + clamp PD targets to the joint range (deploy must clamp too)
+DR=robust pipeline/new_clip.sh clip.csv 1000 warm.pt
+DR=delay,gains pipeline/new_clip.sh ...        # only some parts (pipeline/dr.py)
+
+# Full-song eval (no 20 s cap) and a nominal run also evaluated under DR (A/B):
+EVAL_MAX_S=0 EVAL_DR=robust pipeline/new_clip.sh song.csv 1000 warm.pt
+
+# Routine = several clips, stance at both ends, seams scored (tools/routine/README.md)
+python tools/routine/chain_clips.py routine.yaml --out ~/clips/routine1.csv
+DR=robust EVAL_MAX_S=0 pipeline/new_clip.sh ~/clips/routine1.csv 1000 warm.pt
+```
+
+| file | what |
+|---|---|
+| `pipeline/dr.py` | DR components and ranges, applied to the env config in memory (no Playground edit) |
+| `pipeline/train_hooks.py` | launches Playground `train.py` with DR / `PUSH_MULT` patched in; used only when one is set |
+| `eval/benchmark.py --dr=... --seams=...` | eval under DR; per-step body error + action rate around seams |
+| `eval/seams.py` | seam metrics (numpy only) and `shift` of a sidecar onto the run's slice/speed |
+| `tools/routine/chain_clips.py` | stance -> clip -> min-jerk blend -> clip -> stance, writes `.seams.json` |
+| `pipeline/run_report.py` | end of every run: `runs/<run>/report.md`, a row in `runs/timing_log.csv` (new columns appended at the end, an old header is upgraded in place) and in `runs/report_log.md` |
+
+Every run also keeps `dr.json` (exactly what was randomized) and, for routines, `seams.json`.
+
 ## Not verified yet (run these first, before trusting it on the day)
 
 This was written without a working simulator (the stack could not be installed where it was written). The pure-numpy parts are unit-tested; the rest is checked against the source of the pinned commit, not run.
 
 1. `pipeline/new_clip.sh walk1_subject1.csv 50` end to end: does each stage start?
-2. `prep_motion.py --lint_only` on the full `dance1_subject1.csv`: it **should** flag something near 31 s (the segment that broke the 100 s dance). If it does not, the thresholds are wrong.
+2. `prep_motion.py --lint_only` on the full `dance1_subject1.csv`: it will **not** flag the ~31 s segment, and that is correct. Measured on that clip: pelvis tilt peaks at 36° (21 s) in frames 0–800 and 43° (31.5 s) in frames 880–980, pelvis height and joint speed are the same (z_min 0.61 m, ≤ 12.8 rad/s). A 43° bow is a normal dance pose, so no threshold between 36° and 43° would be robust. The lint catches data glitches only; it cannot predict which segments are hard to track. `lint.json` now has `worst_at_s` (when each peak happens) so you can compare the peaks with where training episodes actually fail.
 3. `render_rollout.py` on the existing walk `w1` checkpoint: robot and reference should move in sync.
 4. `export_policy.py` on the same checkpoint: obs width 160, parity < 1e-4.
 
 ## Switching robots (prep for the 15 Dec announcement)
 
 Robot facts (joints, default pose, gains, action scale, obs layout, CSV width, control rate, env id, ONNX I/O) live in `robots/<name>.yaml`; every script reads them. Default `g1_29`; choose another with `ROBOT=<name>` or `--robot`.
+
+For `ROBOT=g1_23` / `r1`, a 36-column G1-29 clip is mapped by joint name by default (`RETARGET=drop`: waist roll/pitch and wrist pitch/yaw are simply lost, the torso ends up 10-30 deg off on dance clips). `RETARGET=ik` first runs `tools/retarget/robot_ik.py` (whole-body IK on the target robot, CPU, seconds) so the torso, feet and hands match the source. See `tools/retarget/README.md`.
 
 ```bash
 # 15 Dec: fill robots/starter_kit_template.yaml from the starter kit, then
@@ -79,5 +114,9 @@ Robot facts (joints, default pose, gains, action scale, obs layout, CSV width, c
 # tests (Playground venv runs the Playground cross-checks, .venv-tools the ONNX ones)
 ~/mujoco_playground/.venv/bin/python -m pytest robots/ tools/ pipeline/test_pipeline_logic.py eval/test_benchmark_logic.py
 ```
+
+### Organizer-fixed observations (`KIT_SPEC`)
+
+Write the kit's input spec into one YAML (`robots/kits/`, format in `robots/starter_kit_template.yaml`). Then `robots/obs_spec.py plan` says export-only or retrain, `KIT_SPEC=<yaml> EXPORT=1 pipeline/new_clip.sh ...` trains in that layout (needs Playground branch `ness-obsspec`) and writes the kit's single-file ONNX, already validated. Day-of steps and measured times: `docs/day15_obs_runbook.md`; how it works: `robots/kits/README.md`.
 
 See `docs/robot_switch/` for the audit (what is still hard-coded in the Playground), GMR support for G1 23-DoF / R1, and the from-scratch time plan. `.venv-tools` setup: `tools/requirements-tools.txt`.

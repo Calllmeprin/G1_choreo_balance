@@ -6,3 +6,5 @@ pyyaml==6.0.4
 onnx==1.23.2
 onnxruntime==1.32.0
 pytest==9.2.0
+mujoco==4.1.0   # tools/safety_check.py, tools/sim2sim (CPU)
+scipy==1.18.1   # tools/routine/chain_clips.py, pipeline/prep_motion.py --lint_only

@@ -1,0 +1,141 @@
+# Test-motion set, 4 categories (Prince's benchmark plan: sequences,
+# transitions, continuous, balance). Built by tools/testset/build_testset.py,
+# run by tools/testset/run_testset.py (safety_check on CPU, or prints the
+# eval/benchmark.py commands for the GPU).
+#
+# Sources are G1-29 CSVs (36 columns, 30 fps); G1-23 / R1 builds map joints by
+# name (robots/<robot>.yaml). Paths are NUBNIB paths: override with --clips_root
+# (replaces the leading "~/" lookups) or edit here.
+#
+# NOTE: dance1/dance2/walk1/walk2 are LAFAN1-derived (team-only, not public).
+# Only this spec is committed; the built CSV/NPZ stay on the machine.
+#
+# Case kinds:
+#   routine   chain_clips.py routine dict (same keys as a routine YAML)
+#   slice     one clip: {csv, start_s, end_s, fps}
+# Optional per case:
+#   clean     tools/motion_clean fix list applied after building
+#   pushes    scripted pushes for run_testset.py (balance category):
+#               - {at: 5.0, dir: fwd|back|left|right|yaw, scale: 1.0}
+#               - {at: seams, ...}      every seam of the routine
+#               - {at: fastest, ...}    frame of the highest joint speed
+#             scale 1.0 = 0.5 m/s linear or 0.78 rad/s yaw (training push range edge)
+#   scenarios safety_check scenarios to run (default: nominal,push_1x)
+
+defaults:
+  scenarios: [nominal, push_1x]
+
+cases:
+  # ---------------- 1) sequences: chained clips (seams) -------------------
+  - id: seq_routine_fixed
+    category: sequences
+    kind: routine
+    note: routine_a pieces, fixed 1 s min-jerk blends (PR #7 behaviour)
+    routine:
+      fps: 30
+      stance_hold_s: 1.0
+      stance_blend_s: 1.5
+      blend_s: 1.0
+      clips:
+        - {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 0, end_s: 28}
+        - {csv: ~/clips/dance2_subject1.csv, start_s: 0, end_s: 27}
+        - {csv: ~/clips/dance2_subject1.csv, start_s: 34, end_s: 45}
+        - {csv: ~/clips/dance_pexels_gmr.csv, fps: 25}
+  - id: seq_routine_smart
+    category: sequences
+    kind: routine
+    note: same pieces, matched join frames + auto length + Hermite blends
+    routine:
+      fps: 30
+      stance_hold_s: 1.0
+      stance_blend_s: 1.5
+      blend_s: auto
+      blend: hermite
+      match: {search_s: 2.0}
+      clips:
+        - {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 0, end_s: 28}
+        - {csv: ~/clips/dance2_subject1.csv, start_s: 0, end_s: 27}
+        - {csv: ~/clips/dance2_subject1.csv, start_s: 34, end_s: 45}
+        - {csv: ~/clips/dance_pexels_gmr.csv, fps: 25, match: false}
+
+  # ---------------- 2) transitions: fast clip switching -------------------
+  # 8 pieces of ~2.5 s from 4 different motions, 0.4 s blends: the policy
+  # has to change style every 3 s. Hardest continuity test we can make.
+  - id: switch_fast_fixed
+    category: transitions
+    kind: routine
+    routine:
+      fps: 30
+      stance_hold_s: 1.0
+      stance_blend_s: 1.0
+      blend_s: 0.4
+      clips: &fast_pieces
+        - {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 2.0, end_s: 4.5}
+        - {csv: ~/clips/walk2_subject1.csv, start_s: 10.0, end_s: 12.5}
+        - {csv: ~/clips/dance2_subject1.csv, start_s: 5.0, end_s: 7.5}
+        - {csv: ~/clips/dance_pexels_gmr.csv, fps: 25, start_s: 1.0, end_s: 3.5}
+        - {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 50.0, end_s: 52.5}
+        - {csv: ~/g1_choreo_balance/motions/walk1_subject1.csv, start_s: 20.0, end_s: 22.5}
+        - {csv: ~/clips/dance2_subject1.csv, start_s: 60.0, end_s: 62.5}
+        - {csv: ~/clips/dance_pexels_gmr.csv, fps: 25, start_s: 5.0, end_s: 7.5}
+  - id: switch_fast_smart
+    category: transitions
+    kind: routine
+    note: same pieces; matching may drop up to 0.5 s at each end of a piece
+    routine:
+      fps: 30
+      stance_hold_s: 1.0
+      stance_blend_s: 1.0
+      blend_s: auto
+      blend_min_s: 0.4
+      blend_max_s: 1.0
+      blend: hermite
+      match: {search_s: 0.5}
+      clips: *fast_pieces
+
+  # ---------------- 3) continuous: long clips ------------------------------
+  - id: long_walk1_full
+    category: continuous
+    kind: slice
+    note: 261 s; G1-23/R1 IK versions tilt 46-48 deg at ~148 s (G1-29 source is fine)
+    clip: {csv: ~/g1_choreo_balance/motions/walk1_subject1.csv}
+  - id: long_dance1_100s
+    category: continuous
+    kind: slice
+    note: first 100 s (tilt/low-root at 106 s and 115 s are cut away)
+    clip: {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 0, end_s: 100}
+  - id: long_dance2_clean
+    category: continuous
+    kind: slice
+    note: full 225 s, auto-cleaned; still has tilt at 27-33 s and low root at 93 s
+    clip: {csv: ~/clips/dance2_subject1.csv}
+    clean: smooth,speed,limits,slide
+
+  # ---------------- 4) balance: scripted pushes ----------------------------
+  # Uses dance1_first20s because trained G1-23 / R1 policies exist for it.
+  - id: push_dance1_scripted
+    category: balance
+    kind: slice
+    clip: {csv: ~/g1_choreo_balance/motions/dance1_first20s.csv}
+    pushes:
+      - {at: 4.0, dir: fwd, scale: 1.0}
+      - {at: 8.0, dir: left, scale: 1.0}
+      - {at: 12.0, dir: back, scale: 1.5}
+      - {at: 16.0, dir: yaw, scale: 1.0}
+    scenarios: [nominal]
+  - id: push_dance1_fastest
+    category: balance
+    kind: slice
+    note: one 2x push at the most violent frame of the clip
+    clip: {csv: ~/g1_choreo_balance/motions/dance1_first20s.csv}
+    pushes:
+      - {at: fastest, dir: right, scale: 2.0}
+    scenarios: [nominal]
+  - id: push_routine_seams
+    category: balance
+    kind: routine
+    note: a 1x side push in the middle of every seam of the fixed routine
+    routine_from: seq_routine_fixed
+    pushes:
+      - {at: seams, dir: left, scale: 1.0}
+    scenarios: [nominal]
