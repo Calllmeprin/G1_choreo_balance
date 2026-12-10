@@ -95,6 +95,13 @@ $TOOLS_PY tools/onnx_io_adapter.py --onnx <new>/export/policy_train_layout.onnx 
 (`--checkpoint` must be trained with our default layout: `with_se` = normal
 runs, `without_se` = `NO_SE=1` runs. The plan says which.)
 
+Policy contract on this path: export reads the checkpoint run's `dr.json`
+(`<run>/dr.json`) and bakes `lpf` / `cliptargets` if that run trained with
+them; the first line says `[export] policy contract: ... (<where from>)`.
+Do NOT set `DR_CONTRACT` by hand unless you mean it: a value that disagrees
+with `dr.json` is exit 2. A failed export leaves `EXPORT_FAILED.txt` in the
+folder and `tools/safety_check.py` refuses every file next to it.
+
 ## 6. Validate the deliverable (seconds)
 
 ```bash
