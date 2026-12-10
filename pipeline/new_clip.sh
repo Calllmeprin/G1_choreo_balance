@@ -17,6 +17,8 @@
 #   EXPORT=1     also export TorchScript/ONNX + deploy_spec.json
 #   ROBOT        robots/<name>.yaml to use            (default g1_29)
 #   FORCE=1      train even if the clip lint flags something
+#   MONITOR=0    turn off the GPU/CPU/RAM logger (default on: RUN/usage.csv,
+#                one sample every MONITOR_EVERY=5 s, summary in usage_summary.json)
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -66,6 +68,24 @@ mkdir -p "$RUN"
 LOG="$RUN/pipeline.log"
 exec > >(tee -a "$LOG") 2>&1   # everything below is also written to the log
 echo "== run folder: $RUN"
+
+# Usage logger (tools/usage_monitor.py, stdlib python, ~1 nvidia-smi call per
+# sample). Runs for the whole pipeline; stopped + summarised on exit, even on
+# failure. A missing nvidia-smi or python3 must never stop training.
+MON_PID=""
+if [[ "${MONITOR:-1}" == 1 ]] && command -v nvidia-smi >/dev/null && command -v python3 >/dev/null; then
+  python3 "$REPO/tools/usage_monitor.py" --out "$RUN/usage.csv" \
+      --interval "${MONITOR_EVERY:-5}" --quiet &
+  MON_PID=$!
+  stop_monitor() {
+    [[ -n "$MON_PID" ]] || return 0
+    kill "$MON_PID" 2>/dev/null || true; wait "$MON_PID" 2>/dev/null || true
+    python3 "$REPO/tools/usage_monitor.py" --summary "$RUN/usage.csv" \
+        --json "$RUN/usage_summary.json" >/dev/null 2>&1 || true
+    MON_PID=""
+  }
+  trap stop_monitor EXIT
+fi
 
 # Which reward variant are we training? It lives on a git branch of the
 # Playground checkout (ness-w1 = weight-only change), so record it with
@@ -160,4 +180,8 @@ TLOG="$REPO/runs/timing_log.csv"
 [[ -f "$TLOG" ]] || echo "when,host,clip,start_s,end_s,speed,iters,init,branch,commit,device,nworld,train_s,eval_s,$("$PY" "$HERE/summarize_run.py" --header)" > "$TLOG"
 echo "$(date +%F_%T),$(hostname),$NAME,${START_S:-0},${END_S:-},${SPEED:-1.0},$ITERS,${INIT_CKPT:+warm},$BRANCH,$COMMIT,$DEVICE,$NWORLD,$TRAIN_S,$EVAL_S,$SUMMARY" >> "$TLOG"
 echo "== done. timing row appended to $TLOG"
+if [[ -n "$MON_PID" ]]; then
+  stop_monitor
+  "$PY" -c "import json;s=json.load(open('$RUN/usage_summary.json'));g=lambda k,f:s.get(k,{}).get(f,'?');print(f\"== usage: gpu {g('gpu_util','mean')}% mean, vram max {g('vram_used_mb','max')} MB, power {g('power_w','mean')} W mean, temp max {g('temp_c','max')} C, power-capped {s.get('pct_time_pwr_cap','?')}%, thermal {s.get('pct_time_therm','?')}%, GPU shared {s.get('pct_time_shared_gpu','?')}%\")" || true
+fi
 echo "== $SUMMARY"
