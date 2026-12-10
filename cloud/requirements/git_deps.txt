@@ -1,0 +1,2 @@
+gdm-robotics @ git+https://github.com/google-deepmind/gdm_robotics@71326c1c2376974780faa684fc774132e84dcc00
+mujoco-warp @ git+https://github.com/google-deepmind/mujoco_warp@f7126368a4f6229ce0c6422dd64a3363fd8eb383

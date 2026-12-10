@@ -1,0 +1,7 @@
+# CUDA 12 flavour: NVIDIA driver >= 525 (any AWS GPU incl. V100/T4/A10G/L4/A100/H100, and Blackwell).
+# torch 2.13 is the newest release with a cu129 build (the newest cu12 build with sm_100/sm_120 kernels);
+# Playground's own pyproject pins exactly this combination in its `cu12` group (torch<2.14, cu129 index).
+# Installed WITH dependencies from https://download.pytorch.org/whl/cu129 (pulls nvidia-*-cu12, triton).
+torch==2.13.0+cu129
+torchvision==0.28.0+cu129
+# warp-lang 1.19.0+cu12 is installed from wheelhouse/ (GitHub release asset, not on PyPI).
