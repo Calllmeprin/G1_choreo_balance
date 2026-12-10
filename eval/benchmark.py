@@ -55,7 +55,15 @@ try:  # pragma: no cover - torch is always present in the real run.
 except ImportError:  # pragma: no cover
   torch = None
 
-_ENV = flags.DEFINE_string("env", "G1WholeBodyTracking", "Registered env id.")
+# Robot facts come from robots/<name>.yaml ($ROBOT, default g1_29).
+import sys as _sys  # pylint: disable=g-import-not-at-top,wrong-import-position,wrong-import-order
+_sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from robots import robot_config as _robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
+
+_ENV = flags.DEFINE_string(
+    "env", _robot_config.load().env_id,
+    "Registered env id (default: env_id of robots/$ROBOT.yaml, g1_29 ->"
+    " G1WholeBodyTracking).")
 _MOTION = flags.DEFINE_string(
     "motion", None, "Reference motion .npz (the one the checkpoints were trained on)."
 )

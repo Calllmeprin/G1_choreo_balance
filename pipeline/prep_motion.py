@@ -11,7 +11,10 @@ Input format (same as the LAFAN1 G1 retargeted CSVs we already use):
     one row per frame at --input_fps (30 by default)
     cols 0:3   root (pelvis) position, world frame, metres
     cols 3:7   root quaternion, xyzw
-    cols 7:36  29 G1 joint angles (rad), in g1 device JOINT_NAMES order
+    cols 7:    NJ joint angles (rad), in the robot config's `joints` order
+               (g1_29: 29 joints -> 36 columns)
+
+The robot comes from robots/<name>.yaml: --robot, else $ROBOT, else g1_29.
 
 Pipeline:
     1. slice [start_s, end_s) of the source clip
@@ -40,19 +43,25 @@ import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from robots import robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
+
 # ---------------------------------------------------------------------------
 # Constants: CSV layout and lint thresholds.
 # ---------------------------------------------------------------------------
 
-NUM_JOINTS = 29          # Unitree G1 (29-DoF) as in g1 device JOINT_NAMES.
-NUM_COLS = 7 + NUM_JOINTS  # pos(3) + quat xyzw(4) + joints(29) = 36.
+# Defaults for the robot selected by $ROBOT (g1_29: 29 joints, 36 columns).
+# main() re-reads the config when --robot is given.
+_ROBOT = robot_config.load()
+NUM_JOINTS = _ROBOT.nj
+NUM_COLS = _ROBOT.csv_num_cols  # pos(3) + quat xyzw(4) + joints(NJ).
 
 # Thresholds are deliberately conservative "look at this" flags, not hard
-# physical limits. G1 pelvis height is ~0.76 m when standing with bent knees
-# (KNEES_BENT_ROOT_POS in the device file); a deep squat is ~0.5 m.
+# physical limits. The root-height one is robot-specific and comes from the
+# robot config (G1: standing ~0.76 m, deep squat ~0.5 m, threshold 0.45 m).
 @dataclasses.dataclass(frozen=True)
 class LintThresholds:
-  min_root_height_m: float = 0.45   # below this: lying / falling / kneeling
+  min_root_height_m: float = _ROBOT.lint_min_root_height_m  # lying / falling
   max_tilt_deg: float = 45.0        # pelvis tilt away from upright
   max_joint_vel: float = 20.0       # rad/s, after time-warp
   max_root_ang_vel: float = 6.0     # rad/s, after time-warp (fast spins)
@@ -65,13 +74,16 @@ class LintThresholds:
 # ---------------------------------------------------------------------------
 
 
-def load_csv(path: str) -> np.ndarray:
-  """Loads the motion CSV and checks the column count."""
+def load_csv(path: str, robot: robot_config.RobotConfig | None = None
+             ) -> np.ndarray:
+  """Loads the motion CSV and checks the column count for the robot."""
+  robot = robot or _ROBOT
   motion = np.loadtxt(path, delimiter=",", ndmin=2)
-  if motion.shape[1] != NUM_COLS:
+  if motion.shape[1] != robot.csv_num_cols:
     raise ValueError(
-        f"{path}: expected {NUM_COLS} columns (pos3 + quat4 + {NUM_JOINTS}"
-        f" joints), got {motion.shape[1]}. Is this a G1-retargeted CSV?"
+        f"{path}: expected {robot.csv_num_cols} columns (pos3 + quat4 +"
+        f" {robot.nj} joints) for robot {robot.name}, got {motion.shape[1]}."
+        " Is this clip retargeted to this robot?"
     )
   return motion
 
@@ -186,11 +198,14 @@ def lint_clip(
 # ---------------------------------------------------------------------------
 
 
-def convert_to_npz(csv_path: str, npz_path: str, input_fps: float) -> None:
+def convert_to_npz(csv_path: str, npz_path: str, input_fps: float,
+                   output_fps: float = _ROBOT.control_hz) -> None:
   """Runs mujoco_playground's csv_to_npz in THIS interpreter's venv.
 
   input_fps = source_fps * speed is the time-warp: the converter believes the
-  clip was recorded at that rate and resamples it to 50 fps (the control rate).
+  clip was recorded at that rate and resamples it to output_fps (the control
+  rate, 50 Hz for g1_29). NOTE: the Playground converter itself loads the G1
+  scene; a different robot needs its own converter (see docs/robot_switch).
   """
   cmd = [
       sys.executable, "-m",
@@ -198,7 +213,7 @@ def convert_to_npz(csv_path: str, npz_path: str, input_fps: float) -> None:
       f"--input_csv={csv_path}",
       f"--output_npz={npz_path}",
       f"--input_fps={input_fps}",
-      "--output_fps=50",
+      f"--output_fps={output_fps:g}",
   ]
   subprocess.run(cmd, check=True)
 
@@ -207,7 +222,10 @@ def main(argv: list[str] | None = None) -> int:
   p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
   p.add_argument("--input_csv", required=True)
   p.add_argument("--out_dir", required=True)
-  p.add_argument("--input_fps", type=float, default=30.0)
+  p.add_argument("--robot", default=None,
+                 help="robots/<name>.yaml name or path (default $ROBOT or g1_29)")
+  p.add_argument("--input_fps", type=float, default=None,
+                 help="Source clip rate (default: robot config, 30).")
   p.add_argument("--start_s", type=float, default=0.0)
   p.add_argument("--end_s", type=float, default=None)
   p.add_argument("--speed", type=float, default=1.0,
@@ -219,15 +237,20 @@ def main(argv: list[str] | None = None) -> int:
 
   if not 0.2 <= args.speed <= 2.0:
     p.error("--speed outside [0.2, 2.0] is almost certainly a typo.")
+  robot = robot_config.load(args.robot) if args.robot else _ROBOT
+  if args.input_fps is None:
+    args.input_fps = robot.csv_input_fps
 
   # 1) Load + slice.
   motion = slice_clip(
-      load_csv(args.input_csv), args.input_fps, args.start_s, args.end_s
+      load_csv(args.input_csv, robot), args.input_fps, args.start_s, args.end_s
   )
 
   # 2) Lint and save the report next to the outputs.
   os.makedirs(args.out_dir, exist_ok=True)
-  report = lint_clip(motion, args.input_fps, args.speed)
+  th = LintThresholds(min_root_height_m=robot.lint_min_root_height_m)
+  report = lint_clip(motion, args.input_fps, args.speed, th)
+  report["robot"] = robot.name
   report["source"] = os.path.abspath(args.input_csv)
   report["slice_s"] = [args.start_s, args.end_s]
   with open(os.path.join(args.out_dir, "lint.json"), "w") as f:
@@ -247,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
   csv_out = os.path.join(args.out_dir, "ref.csv")
   np.savetxt(csv_out, motion, delimiter=",", fmt="%.6f")
   convert_to_npz(csv_out, os.path.join(args.out_dir, "ref.npz"),
-                 args.input_fps * args.speed)
+                 args.input_fps * args.speed, robot.control_hz)
   return 0
 
 

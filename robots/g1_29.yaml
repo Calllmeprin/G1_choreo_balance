@@ -1,0 +1,97 @@
+# Per-robot configuration: the ONE place our code reads robot facts from.
+#
+# Values marked "from playground" were generated from MuJoCo Playground
+# (robots/g1/sim/device.py, tasks/whole_body/tracking/task.py) and are
+# cross-checked against it at runtime by robots/robot_config.py
+# (check_against_playground) and by robots/test_robot_config.py.
+# Do not hand-edit those numbers: regenerate them.
+#
+# To add a robot: copy this file to robots/<name>.yaml, fill it in, then run
+#   python tools/check_interface.py --robot <name> --spec <starter_kit.yaml>
+
+name: g1_29
+description: Unitree G1 29-DoF (menagerie g1_mjlab.xml), Playground G1WholeBodyTracking
+
+# --- Simulator / training entry points --------------------------------------
+env_id: G1WholeBodyTracking                       # Playground registry id
+playground_device_module: mujoco_playground.robots.g1.sim.device   # null for a robot the Playground does not know
+playground_task_module: mujoco_playground.tasks.whole_body.tracking.task
+root_body: pelvis                                 # from playground
+anchor_body: torso_link                           # from playground (task.py ANCHOR_BODY_NAME)
+standing_root_height_m: 0.76                      # from playground (KNEES_BENT_ROOT_POS z)
+
+# --- Timing -----------------------------------------------------------------
+control_hz: 50.0                                  # from playground (_CONTROL_TIMESTEP = 0.02)
+sim_dt_s: 0.005                                   # from playground (_SIMULATION_TIMESTEP)
+
+# --- Action -----------------------------------------------------------------
+# q_target = default_pos + action_scale * action ; tau = kp*(q_target-q) - kd*qd
+action:
+  type: joint_position_offset
+  dim_expr: nj
+
+# --- Joints, in the canonical order of obs, actions and motion CSV/npz -------
+# All values from playground. action_scale = 0.25 * effort_limit / kp.
+joints:
+  - {name: left_hip_pitch_joint, default_pos: -0.312, kp: 40.17923863450712, kd: 2.557889775413375, effort_limit: 88.0, action_scale: 0.5475464629911068}
+  - {name: left_hip_roll_joint, default_pos: 0.0, kp: 99.09842777666111, kd: 6.308801853496639, effort_limit: 139.0, action_scale: 0.35066146637882434}
+  - {name: left_hip_yaw_joint, default_pos: 0.0, kp: 40.17923863450712, kd: 2.557889775413375, effort_limit: 88.0, action_scale: 0.5475464629911068}
+  - {name: left_knee_joint, default_pos: 0.669, kp: 99.09842777666111, kd: 6.308801853496639, effort_limit: 139.0, action_scale: 0.35066146637882434}
+  - {name: left_ankle_pitch_joint, default_pos: -0.363, kp: 28.50124619574858, kd: 1.814445686584846, effort_limit: 50.0, action_scale: 0.43857731392336724}
+  - {name: left_ankle_roll_joint, default_pos: 0.0, kp: 28.50124619574858, kd: 1.814445686584846, effort_limit: 50.0, action_scale: 0.43857731392336724}
+  - {name: right_hip_pitch_joint, default_pos: -0.312, kp: 40.17923863450712, kd: 2.557889775413375, effort_limit: 88.0, action_scale: 0.5475464629911068}
+  - {name: right_hip_roll_joint, default_pos: 0.0, kp: 99.09842777666111, kd: 6.308801853496639, effort_limit: 139.0, action_scale: 0.35066146637882434}
+  - {name: right_hip_yaw_joint, default_pos: 0.0, kp: 40.17923863450712, kd: 2.557889775413375, effort_limit: 88.0, action_scale: 0.5475464629911068}
+  - {name: right_knee_joint, default_pos: 0.669, kp: 99.09842777666111, kd: 6.308801853496639, effort_limit: 139.0, action_scale: 0.35066146637882434}
+  - {name: right_ankle_pitch_joint, default_pos: -0.363, kp: 28.50124619574858, kd: 1.814445686584846, effort_limit: 50.0, action_scale: 0.43857731392336724}
+  - {name: right_ankle_roll_joint, default_pos: 0.0, kp: 28.50124619574858, kd: 1.814445686584846, effort_limit: 50.0, action_scale: 0.43857731392336724}
+  - {name: waist_yaw_joint, default_pos: 0.0, kp: 40.17923863450712, kd: 2.557889775413375, effort_limit: 88.0, action_scale: 0.5475464629911068}
+  - {name: waist_roll_joint, default_pos: 0.0, kp: 28.50124619574858, kd: 1.814445686584846, effort_limit: 50.0, action_scale: 0.43857731392336724}
+  - {name: waist_pitch_joint, default_pos: 0.0, kp: 28.50124619574858, kd: 1.814445686584846, effort_limit: 50.0, action_scale: 0.43857731392336724}
+  - {name: left_shoulder_pitch_joint, default_pos: 0.2, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: left_shoulder_roll_joint, default_pos: 0.2, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: left_shoulder_yaw_joint, default_pos: 0.0, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: left_elbow_joint, default_pos: 0.6, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: left_wrist_roll_joint, default_pos: 0.0, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: left_wrist_pitch_joint, default_pos: 0.0, kp: 16.77832748089279, kd: 1.06814150219, effort_limit: 5.0, action_scale: 0.07450087032950714}
+  - {name: left_wrist_yaw_joint, default_pos: 0.0, kp: 16.77832748089279, kd: 1.06814150219, effort_limit: 5.0, action_scale: 0.07450087032950714}
+  - {name: right_shoulder_pitch_joint, default_pos: 0.2, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: right_shoulder_roll_joint, default_pos: -0.2, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: right_shoulder_yaw_joint, default_pos: 0.0, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: right_elbow_joint, default_pos: 0.6, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: right_wrist_roll_joint, default_pos: 0.0, kp: 14.25062309787429, kd: 0.907222843292423, effort_limit: 25.0, action_scale: 0.43857731392336724}
+  - {name: right_wrist_pitch_joint, default_pos: 0.0, kp: 16.77832748089279, kd: 1.06814150219, effort_limit: 5.0, action_scale: 0.07450087032950714}
+  - {name: right_wrist_yaw_joint, default_pos: 0.0, kp: 16.77832748089279, kd: 1.06814150219, effort_limit: 5.0, action_scale: 0.07450087032950714}
+
+# --- Observations (actor), in concatenation order ---------------------------
+# size is an int or an expression in nj (number of joints): "nj", "2*nj".
+# needs_state_estimation: dropped when has_state_estimation=False (NO_SE=1).
+# label: human-readable text written into deploy_spec.json.
+actor_obs:
+  - {name: command, size: "2*nj", label: "command (ref joint_pos + ref joint_vel)"}
+  - {name: motion_anchor_pos_b, size: 3, needs_state_estimation: true, label: "motion_anchor_pos_b (ref torso pos in robot torso frame)"}
+  - {name: motion_anchor_ori_b, size: 6, label: "motion_anchor_ori_b (ref torso rot in robot torso frame, 6D)"}
+  - {name: base_lin_vel, size: 3, needs_state_estimation: true, label: "base_lin_vel (IMU frame)"}
+  - {name: base_ang_vel, size: 3, label: "base_ang_vel (IMU gyro)"}
+  - {name: joint_pos_rel, size: nj, label: "joint_pos - default_joint_pos"}
+  - {name: joint_vel, size: nj, label: "joint_vel"}
+  - {name: last_action, size: nj, label: "last action"}
+# Known-good widths, asserted by tests so a silent change fails loudly.
+expected_actor_obs_dim: {with_state_estimation: 160, without_state_estimation: 154}
+critic_obs_dim: 286   # from playground; informational (critic is not exported)
+
+# --- Reference motion CSV (LAFAN1 G1-retargeted / GMR output converted) ------
+motion_csv:
+  input_fps: 30.0
+  root_pos_cols: 3          # x y z, world, metres
+  root_quat_cols: 4         # x y z w
+  # joint columns = nj, in `joints` order -> total = 7 + nj
+
+# Lint thresholds that depend on robot size (others are robot-independent).
+lint:
+  min_root_height_m: 0.45   # pelvis; standing is 0.76, deep squat ~0.5
+
+# --- Exported policy (our own export_policy.py output) -----------------------
+onnx:
+  inputs:  [{name: obs, dtype: float32, shape: [1, actor_obs]}]
+  outputs: [{name: actions, dtype: float32, shape: [1, nj]}]

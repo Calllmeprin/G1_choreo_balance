@@ -20,7 +20,11 @@ _EVAL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "eval
 if _EVAL_DIR not in sys.path:
   sys.path.insert(0, _EVAL_DIR)
 
-ENV_ID = "G1WholeBodyTracking"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from robots import robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
+
+# Playground env id of the robot selected by $ROBOT (g1_29: G1WholeBodyTracking).
+ENV_ID = robot_config.load().env_id
 
 
 @dataclasses.dataclass
@@ -41,6 +45,7 @@ def load(
     episode_secs: float = 10.0,
     push_scale: float = 0.0,
     nworld: int = 1,
+    env_id: str | None = None,
 ) -> Loaded:
   """Builds env (play mode) + runner, loads the checkpoint, returns both.
 
@@ -61,7 +66,7 @@ def load(
     nworld = 1  # the CPU backend runs a single world
 
   # --- Env: play=True -> no obs noise, start at frame 0; pushes optional. ---
-  entry = env_registry.get(ENV_ID)
+  entry = env_registry.get(env_id or ENV_ID)
   agent_cfg = entry.runner_cfg
   agent_cfg.nworld = nworld
   env = benchmark._build_env(  # pylint: disable=protected-access

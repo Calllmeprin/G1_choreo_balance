@@ -1,0 +1,8 @@
+# Venv for the simulator-free checks (tools/check_interface.py, tools/validate_onnx.py, all unit tests
+# except the Playground cross-checks). Created 2026-12-10 with:
+#   uv venv --python 3.12 .venv-tools && uv pip install --python .venv-tools/bin/python -r tools/requirements-tools.txt
+numpy==2.5.5
+pyyaml==6.0.4
+onnx==1.23.2
+onnxruntime==1.32.0
+pytest==9.2.0
