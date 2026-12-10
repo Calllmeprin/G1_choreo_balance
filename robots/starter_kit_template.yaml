@@ -1,0 +1,42 @@
+# Starter-kit interface, to fill in on 15 Dec from the organizers' starter kit
+# and ONNX spec. Leave anything you cannot find as null: the checker reports
+# it as "NOT GIVEN" instead of guessing.
+#
+#   python tools/check_interface.py --spec robots/starter_kit_<date>.yaml [--robot g1_29] [--no_se]
+#   python tools/validate_onnx.py   --onnx policy.onnx --spec robots/starter_kit_<date>.yaml
+#
+# Example of a fully filled file: robots/starter_kit_example_g1_29.yaml
+
+robot: null                 # e.g. "Unitree G1 23-DoF" / "Unitree R1"
+num_joints: null            # e.g. 23
+joint_order: null           # list of joint names in the kit's obs/action order
+control_hz: null            # policy rate in the eval env, e.g. 50
+
+# Per-joint lists in joint_order (or one number for all joints). Optional.
+default_joint_pos: null
+kp: null
+kd: null
+effort_limit: null
+
+action:
+  dim: null                 # e.g. 23
+  type: null                # joint_position_offset | joint_position_absolute | torque
+  scale: null               # list, number, or null
+
+# Observation features FIXED by organizers, in the order they are concatenated.
+# name: their name (see OBS_ALIASES in tools/check_interface.py for mapping).
+# normalized_by_kit: true if the kit already normalizes this term.
+obs_dim: null               # total width if the list is not given
+observations: null
+#  - {name: base_ang_vel, dim: 3}
+#  - {name: projected_gravity, dim: 3}
+#  - {name: joint_pos, dim: 23}
+
+onnx:
+  file_name: null           # e.g. policy.onnx
+  opset: null               # e.g. 17
+  max_latency_ms: null      # per forward pass on CPU; default check = 20 ms (50 Hz)
+  inputs: null
+#   - {name: obs, dtype: float32, shape: [1, 154]}   # use null or "batch" for a dynamic dim
+  outputs: null
+#   - {name: actions, dtype: float32, shape: [1, 23]}

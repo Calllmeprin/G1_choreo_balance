@@ -15,6 +15,7 @@
 #   NO_SE=1      train without state estimation (154 obs). Scratch only: it cannot
 #                warm-start from the existing 160-obs checkpoints.
 #   EXPORT=1     also export TorchScript/ONNX + deploy_spec.json
+#   ROBOT        robots/<name>.yaml to use            (default g1_29)
 #   FORCE=1      train even if the clip lint flags something
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
@@ -52,6 +53,12 @@ DEVICE="${DEVICE:-cuda:0}"
 NWORLD="${NWORLD:-4096}"
 SAVE_EVERY="${SAVE_EVERY:-100}"
 SEED="${SEED:-0}"
+export ROBOT="${ROBOT:-g1_29}"   # read by prep_motion/benchmark/_sim/export
+ENV_ID="$(cd "$REPO" && "$PY" -c "from robots import robot_config as r; print(r.load().env_id)")"
+# Robot-specific Playground switches (e.g. G1_VARIANT=23), exported so the
+# training subprocess imports the right robot. Fails if already set otherwise.
+PG_ENV="$(cd "$REPO" && "$PY" -c "from robots import robot_config as r; c=r.load(); r.apply_playground_env(c); print(' '.join(f'{k}={v}' for k,v in c.playground_env.items()))")"
+for kv in $PG_ENV; do export "$kv"; done
 
 NAME="$(basename "$CLIP" .csv)"
 RUN="$REPO/runs/${NAME}_$(date +%m%d_%H%M)"
@@ -65,7 +72,7 @@ echo "== run folder: $RUN"
 # every run. A run without this line is a run you cannot explain later.
 BRANCH="$(git -C "$MJP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 COMMIT="$(git -C "$MJP_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-echo "== playground branch=$BRANCH commit=$COMMIT device=$DEVICE"
+echo "== playground branch=$BRANCH commit=$COMMIT device=$DEVICE robot=$ROBOT env=$ENV_ID playground_env=[$PG_ENV]"
 
 # ---------------------------------------------------------------------------
 # 1) Prepare + lint the clip (seconds). Exit code 2 = lint flagged something.
@@ -91,7 +98,7 @@ EP_SECS="$("$PY" -c "import json;d=json.load(open('$RUN/lint.json'))['duration_s
 ENV_OV="{\"trajectory_path\": \"$REF\""
 [[ "${NO_SE:-0}" == 1 ]] && ENV_OV+=", \"has_state_estimation\": false"
 ENV_OV+="}"
-TRAIN_ARGS=(--env=G1WholeBodyTracking --device="$DEVICE" --seed="$SEED"
+TRAIN_ARGS=(--env="$ENV_ID" --device="$DEVICE" --seed="$SEED"
             --logdir="$RUN/train"
             --env_overrides="$ENV_OV"
             --overrides="{\"max_iterations\": $ITERS, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
@@ -113,6 +120,7 @@ echo "== checkpoint: $CKPT"
 # 3) Quick eval: small n, pushes 0/1/2x. A go/no-go signal, NOT the n=480
 #    benchmark. GPU: 16 worlds x 4 = 64 episodes; CPU: 1 world x 5 = 5.
 # ---------------------------------------------------------------------------
+NO_SE_BENCH=""; [[ "${NO_SE:-0}" == 1 ]] && NO_SE_BENCH="--no_state_estimation"
 if [[ "$DEVICE" == cuda* ]]; then
   EVAL_HW=(--impl=warp --device="$DEVICE" --nworld=16 --repeats=4)
 else
@@ -121,7 +129,7 @@ fi
 t2=$(date +%s)
 ( cd "$MJP_DIR" && "$PY" "$REPO/eval/benchmark.py" --motion="$REF" \
     --checkpoints="quick=$CKPT" --push_scales=0,1,2 \
-    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" --out_dir="$RUN/eval" )
+    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} --out_dir="$RUN/eval" )
 EVAL_S=$(( $(date +%s) - t2 ))
 
 # ---------------------------------------------------------------------------

@@ -55,7 +55,16 @@ try:  # pragma: no cover - torch is always present in the real run.
 except ImportError:  # pragma: no cover
   torch = None
 
-_ENV = flags.DEFINE_string("env", "G1WholeBodyTracking", "Registered env id.")
+# Robot facts come from robots/<name>.yaml ($ROBOT, default g1_29).
+import sys as _sys  # pylint: disable=g-import-not-at-top,wrong-import-position,wrong-import-order
+_sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from robots import robot_config as _robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
+_robot_config.apply_playground_env(_robot_config.load())  # before mujoco_playground imports
+
+_ENV = flags.DEFINE_string(
+    "env", _robot_config.load().env_id,
+    "Registered env id (default: env_id of robots/$ROBOT.yaml, g1_29 ->"
+    " G1WholeBodyTracking).")
 _MOTION = flags.DEFINE_string(
     "motion", None, "Reference motion .npz (the one the checkpoints were trained on)."
 )
@@ -90,6 +99,12 @@ _IMPL = flags.DEFINE_string(
     None,
     "Simulator backend: `cpp` (CPU) or `warp` (GPU). Default: cpp on cpu, warp"
     " otherwise. NOTE the repo's registry defaults to warp even on CPU.",
+)
+_NO_SE = flags.DEFINE_bool(
+    "no_state_estimation",
+    False,
+    "Build the env with has_state_estimation=False (154-dim actor obs), for"
+    " policies trained with NO_SE=1.",
 )
 _OUT_DIR = flags.DEFINE_string("out_dir", "results", "Where CSV/JSON/PNGs go.")
 _REPLOT_FROM = flags.DEFINE_string(
@@ -344,11 +359,15 @@ def _build_env(
   from mujoco_playground.tasks.whole_body.tracking import task as wb_task  # pylint: disable=g-import-not-at-top
   from reaf.simulation.torch import flat_scene  # pylint: disable=g-import-not-at-top
 
+  # Guard: export_policy.py imports this builder without parsing our flags.
+  no_se = flags.FLAGS.is_parsed() and _NO_SE.value
+  extra = {"has_state_estimation": False} if no_se else {}
   cfg = entry.env_cfg_fn(
       trajectory_path=motion,
       episode_length_secs=episode_secs,
       play=True,  # no obs noise, no pushes, no RSI -> start at frame 0.
       enable_ghost=False,
+      **extra,
   )
   cfg.sim.nworld = nworld
   cfg.sim.xpu_device = device_str

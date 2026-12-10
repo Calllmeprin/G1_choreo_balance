@@ -67,3 +67,17 @@ This was written without a working simulator (the stack could not be installed w
 2. `prep_motion.py --lint_only` on the full `dance1_subject1.csv`: it **should** flag something near 31 s (the segment that broke the 100 s dance). If it does not, the thresholds are wrong.
 3. `render_rollout.py` on the existing walk `w1` checkpoint: robot and reference should move in sync.
 4. `export_policy.py` on the same checkpoint: obs width 160, parity < 1e-4.
+
+## Switching robots (prep for the 15 Dec announcement)
+
+Robot facts (joints, default pose, gains, action scale, obs layout, CSV width, control rate, env id, ONNX I/O) live in `robots/<name>.yaml`; every script reads them. Default `g1_29`; choose another with `ROBOT=<name>` or `--robot`.
+
+```bash
+# 15 Dec: fill robots/starter_kit_template.yaml from the starter kit, then
+.venv-tools/bin/python tools/check_interface.py --spec robots/starter_kit_15dec.yaml [--no_se]
+.venv-tools/bin/python tools/validate_onnx.py --onnx runs/<run>/export/policy.onnx --spec robots/starter_kit_15dec.yaml --realtime_s 30
+# tests (Playground venv runs the Playground cross-checks, .venv-tools the ONNX ones)
+~/mujoco_playground/.venv/bin/python -m pytest robots/ tools/ pipeline/test_pipeline_logic.py eval/test_benchmark_logic.py
+```
+
+See `docs/robot_switch/` for the audit (what is still hard-coded in the Playground), GMR support for G1 23-DoF / R1, and the from-scratch time plan. `.venv-tools` setup: `tools/requirements-tools.txt`.

@@ -1,0 +1,33 @@
+# What our CURRENT pipeline produces (g1_29, has_state_estimation=True),
+# written in starter-kit format. check_interface.py on this file must report
+# zero mismatches; it is also the unit-test fixture.
+robot: Unitree G1 29-DoF (our current setup)
+num_joints: 29
+joint_order: [left_hip_pitch_joint, left_hip_roll_joint, left_hip_yaw_joint, left_knee_joint,
+  left_ankle_pitch_joint, left_ankle_roll_joint, right_hip_pitch_joint, right_hip_roll_joint,
+  right_hip_yaw_joint, right_knee_joint, right_ankle_pitch_joint, right_ankle_roll_joint,
+  waist_yaw_joint, waist_roll_joint, waist_pitch_joint, left_shoulder_pitch_joint,
+  left_shoulder_roll_joint, left_shoulder_yaw_joint, left_elbow_joint, left_wrist_roll_joint,
+  left_wrist_pitch_joint, left_wrist_yaw_joint, right_shoulder_pitch_joint,
+  right_shoulder_roll_joint, right_shoulder_yaw_joint, right_elbow_joint,
+  right_wrist_roll_joint, right_wrist_pitch_joint, right_wrist_yaw_joint]
+control_hz: 50
+default_joint_pos: [-0.312, 0, 0, 0.669, -0.363, 0, -0.312, 0, 0, 0.669, -0.363, 0,
+  0, 0, 0, 0.2, 0.2, 0, 0.6, 0, 0, 0, 0.2, -0.2, 0, 0.6, 0, 0, 0]
+action:
+  dim: 29
+  type: joint_position_offset
+observations:
+  - {name: command, dim: 58}
+  - {name: motion_anchor_pos_b, dim: 3}
+  - {name: motion_anchor_ori_b, dim: 6}
+  - {name: base_lin_vel, dim: 3}
+  - {name: base_ang_vel, dim: 3}
+  - {name: joint_pos, dim: 29}
+  - {name: joint_vel, dim: 29}
+  - {name: last_action, dim: 29}
+onnx:
+  file_name: policy.onnx
+  max_latency_ms: 20
+  inputs: [{name: obs, dtype: float32, shape: [1, 160]}]
+  outputs: [{name: actions, dtype: float32, shape: [1, 29]}]

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# bh — one command for the BEARHUSS stack, same verbs natively and inside Docker.
+#   bh train <clip.csv> [iters=500] [init_ckpt]   pipeline/new_clip.sh (env vars: NO_SE EXPORT NWORLD SEED START_S END_S SPEED ...)
+#   bh smoke                                       GPU check + 20-iter warm-start train + eval + render + ONNX export + validate
+#   bh gpu                                         print GPU / torch / warp info
+#   bh validate <policy.onnx> [args]               tools/validate_onnx.py (CPU)
+#   bh check-interface --spec kit.yaml [args]      tools/check_interface.py
+#   bh export --motion ref.npz --checkpoint model.pt --out_dir DIR [--no_state_estimation]
+#   bh ckpt                                        list bundled checkpoints
+#   bh pip install <pkg|-r req.txt>               add starter-kit deps without moving our pins (BH_PIN=0: allow changes)
+#                                                  Docker: rebuilds the local image on top (persistent)
+#   bh py <args>                                   the Playground venv python
+#   bh shell                                       bash with everything on PATH
+set -euo pipefail
+: "${BH_PREFIX:=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+# shellcheck disable=SC1091
+[[ -z "${PY:-}" && -f "$BH_PREFIX/env.sh" ]] && source "$BH_PREFIX/env.sh"
+REPO="$BH_PREFIX/repo"; TOOLS_PY="$REPO/.venv-tools/bin/python"
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  train)  exec "$REPO/pipeline/new_clip.sh" "$@" ;;
+  smoke)  exec "$REPO/cloud/smoke_test.sh" "$@" ;;
+  gpu)    nvidia-smi -L || true
+          exec "$PY" -c "
+import torch, warp as wp
+print('torch', torch.__version__, 'cuda', torch.version.cuda, 'available', torch.cuda.is_available())
+if torch.cuda.is_available():
+    cc = torch.cuda.get_device_capability(); print('device', torch.cuda.get_device_name(), 'sm_%d%d' % cc, 'archs', torch.cuda.get_arch_list())
+wp.init(); print('warp', wp.__version__, 'devices', [str(d) for d in wp.get_cuda_devices()])" ;;
+  validate) exec "$TOOLS_PY" "$REPO/tools/validate_onnx.py" --onnx "$@" ;;
+  check-interface) exec "$TOOLS_PY" "$REPO/tools/check_interface.py" "$@" ;;
+  export) cd "$MJP_DIR" && exec "$PY" "$REPO/pipeline/export_policy.py" "$@" ;;
+  ckpt)   cd "$BH_PREFIX/ckpt" && grep model_ SHA256SUMS | awk '{print $2}' ;;
+  pip)    [[ "${1:-}" == install ]] && shift
+          c=(); if [[ "${BH_PIN:-1}" == 1 ]]; then
+            "$BH_PREFIX/bin/uv" pip freeze --python "$PY" | grep -v '^-e' > /tmp/bh_pins.txt; c=(-c /tmp/bh_pins.txt); fi
+          exec "$BH_PREFIX/bin/uv" pip install --python "$PY" "${c[@]}" "$@" ;;
+  py)     cd "$MJP_DIR" && exec "$PY" "$@" ;;
+  shell)  exec bash ;;
+  help|*) sed -n '2,14p' "$0" ;;
+esac

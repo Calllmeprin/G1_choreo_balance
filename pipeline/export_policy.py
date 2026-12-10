@@ -26,55 +26,50 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import _sim  # pylint: disable=g-import-not-at-top,wrong-import-position
+from robots import robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
 
 
-# Actor observation terms in the order task.py declares them (dict order is
-# the concatenation order). Sizes use NJ = 29 joints. The script checks that
-# the sum matches the real observation width, so a silent change upstream
-# fails loudly here instead of on the robot.
-def actor_obs_layout(nj: int, has_state_estimation: bool) -> list[tuple[str, int]]:
-  layout = [
-      ("command (ref joint_pos + ref joint_vel)", 2 * nj),
-      ("motion_anchor_pos_b (ref torso pos in robot torso frame)", 3),
-      ("motion_anchor_ori_b (ref torso rot in robot torso frame, 6D)", 6),
-      ("base_lin_vel (IMU frame)", 3),
-      ("base_ang_vel (IMU gyro)", 3),
-      ("joint_pos - default_joint_pos", nj),
-      ("joint_vel", nj),
-      ("last action", nj),
-  ]
-  if not has_state_estimation:  # task.py pops these two without an estimator
-    layout = [t for t in layout
-              if not t[0].startswith(("motion_anchor_pos_b", "base_lin_vel"))]
-  return layout
+def actor_obs_layout(robot: robot_config.RobotConfig,
+                     has_state_estimation: bool) -> list[tuple[str, int]]:
+  """Actor obs terms in concatenation order, from robots/<name>.yaml.
+
+  The script checks that the sum matches the real observation width, so a
+  silent change upstream fails loudly here instead of on the robot.
+  """
+  return robot.actor_obs_layout(has_state_estimation, labels=True)
 
 
-def deploy_spec(control_dt: float, obs_width: int,
-                has_state_estimation: bool) -> dict:
-  """Reads the actuator/joint constants straight from the Playground."""
-  from mujoco_playground.robots.g1.sim import device as g1  # pylint: disable=g-import-not-at-top
-  from reaf.simulation.torch import mujoco_types  # pylint: disable=g-import-not-at-top
+def deploy_spec(robot: robot_config.RobotConfig, control_dt: float,
+                obs_width: int, has_state_estimation: bool) -> dict:
+  """Builds the deploy contract from the robot config.
 
-  # Per-joint PD gains / effort limits from the actuator groups.
-  kp, kd, effort = {}, {}, {}
-  for grp in g1.G1_ACTUATOR_GROUPS:
-    for name in mujoco_types.match_names(grp.target_names_expr, g1.JOINT_NAMES):
-      kp[name], kd[name], effort[name] = grp.stiffness, grp.damping, grp.effort_limit
+  The config is cross-checked against the Playground constants the env was
+  built from (check_against_playground); a mismatch is reported in the spec
+  and makes main() fail, so the file can never disagree with the simulator.
+  """
+  try:
+    pg_mismatch = robot_config.check_against_playground(robot)
+  except ImportError as e:
+    pg_mismatch = [f"could not import Playground to cross-check: {e}"]
 
-  layout = actor_obs_layout(g1.NUM_JOINTS, has_state_estimation)
+  layout = actor_obs_layout(robot, has_state_estimation)
   expected = sum(n for _, n in layout)
   return {
+      "robot": robot.name,
+      "robot_config": os.path.relpath(robot.path, os.path.dirname(robot_config.ROBOTS_DIR)),
+      "config_vs_playground_mismatches": pg_mismatch,
       "control_dt_s": control_dt,
       "control_hz": round(1.0 / control_dt, 3),
-      "joint_names": list(g1.JOINT_NAMES),
+      "joint_names": robot.joint_names,
       # q_target = default_joint_pos + action_scale * action, then PD:
       # tau = kp * (q_target - q) - kd * qdot, clipped to effort_limit.
-      "default_joint_pos": list(g1.KNEES_BENT_JOINT_POS),
-      "action_scale": list(g1.ACTION_SCALE_VECTOR),
-      "kp": [kp[n] for n in g1.JOINT_NAMES],
-      "kd": [kd[n] for n in g1.JOINT_NAMES],
-      "effort_limit": [effort[n] for n in g1.JOINT_NAMES],
+      "default_joint_pos": robot.default_joint_pos,
+      "action_scale": robot.action_scale,
+      "kp": robot.kp,
+      "kd": robot.kd,
+      "effort_limit": robot.effort_limit,
       "obs_width_actual": obs_width,
       "obs_width_expected": expected,
       "obs_layout": [{"term": t, "size": n} for t, n in layout],
@@ -93,6 +88,8 @@ def main() -> int:
   p.add_argument("--checkpoint", required=True)
   p.add_argument("--out_dir", required=True)
   p.add_argument("--device", default="cpu")
+  p.add_argument("--robot", default=None,
+                 help="robots/<name>.yaml name or path (default $ROBOT or g1_29)")
   p.add_argument("--no_state_estimation", action="store_true",
                  help="Set if the checkpoint was trained with"
                       " has_state_estimation=False.")
@@ -103,7 +100,10 @@ def main() -> int:
   # NOTE: _sim.load builds the env with the task defaults. A checkpoint trained
   # with has_state_estimation=False has a narrower input and will fail to load
   # here; that error is the correct outcome until the env is built to match.
-  loaded = _sim.load(args.motion, args.checkpoint, args.device)
+  robot = robot_config.load(args.robot)
+  robot_config.apply_playground_env(robot)  # error if it disagrees with $ROBOT
+  loaded = _sim.load(args.motion, args.checkpoint, args.device,
+                     env_id=robot.env_id)
   os.makedirs(args.out_dir, exist_ok=True)
 
   # --- 1) Exports (rsl_rl's own exporters: normalizer is included). ---
@@ -114,6 +114,24 @@ def main() -> int:
   except Exception as e:  # pylint: disable=broad-except
     onnx_ok = False
     print(f"[export] ONNX skipped: {e}", file=sys.stderr)
+  if onnx_ok:
+    # The competition deliverable is ONE .onnx file, but torch.onnx may write
+    # the weights to policy.onnx.data next to it (it did on 2026-12-10).
+    # Embed them so the .onnx can be copied alone. Weights are unchanged.
+    onnx_path = os.path.join(args.out_dir, "policy.onnx")
+    try:
+      import onnx  # pylint: disable=g-import-not-at-top
+      model = onnx.load(onnx_path, load_external_data=True)
+      onnx.save_model(model, onnx_path, save_as_external_data=False)
+      for f in os.listdir(args.out_dir):
+        if f.startswith("policy.onnx") and f != "policy.onnx":
+          os.remove(os.path.join(args.out_dir, f))
+      onnx.checker.check_model(onnx_path)
+    except Exception as e:  # pylint: disable=broad-except
+      onnx_ok = False
+      print(f"[export] could not embed ONNX weights ({e}); the export is NOT"
+            " a single file. Check with tools/validate_onnx.py",
+            file=sys.stderr)
 
   # --- 2) Parity: exported TorchScript vs training-time policy on real obs. ---
   jit = torch.jit.load(os.path.join(args.out_dir, "policy.pt"))
@@ -128,7 +146,7 @@ def main() -> int:
       obs, _, _, _ = loaded.vec.step(a_ref)
 
   # --- 3) Contract file. ---
-  spec = deploy_spec(loaded.control_dt, int(flat.shape[-1]),
+  spec = deploy_spec(robot, loaded.control_dt, int(flat.shape[-1]),
                      not args.no_state_estimation)
   spec["parity_max_abs_diff"] = max_diff
   spec["onnx_exported"] = onnx_ok
@@ -143,6 +161,10 @@ def main() -> int:
     print("[export] OBS LAYOUT MISMATCH: task.py changed; fix actor_obs_layout"
           " before trusting deploy_spec.json", file=sys.stderr)
     return 3
+  if spec["config_vs_playground_mismatches"]:
+    print("[export] robot config disagrees with the Playground:"
+          f" {spec['config_vs_playground_mismatches']}", file=sys.stderr)
+    return 5
   return 0 if max_diff < 1e-4 else 4
 
 

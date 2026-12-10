@@ -1,0 +1,4 @@
+mujoco==4.0.2.dev1032121181
+mujoco-core==4.0.2.dev1032121181
+mujoco-studio==4.0.2.dev1032121181
+mujoco-studio-wasm==4.0.2.dev1032121181
