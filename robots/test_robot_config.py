@@ -224,6 +224,8 @@ def test_matches_a_real_deploy_spec_from_before(g1):
   for path in specs:
     with open(path) as f:
       old = json.load(f)
+    if old.get("robot", g1.name) != g1.name:
+      continue  # an export for another robot (g1_23, r1)
     se = old.get("has_state_estimation", True)
     assert old["joint_names"] == g1.joint_names
     for k in ("default_joint_pos", "action_scale", "kp", "kd", "effort_limit"):

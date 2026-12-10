@@ -1,7 +1,7 @@
 From 397529ee84982487dafd8506edf63286101dace9 Mon Sep 17 00:00:00 2001
 From: ness <noreply@local>
 Date: Thu, 10 Dec 2026 17:28:05 +0700
-Subject: [PATCH 2/2] G1_VARIANT=23: 23-DoF G1 (waist roll/pitch, wrist
+Subject: [PATCH 2/3] G1_VARIANT=23: 23-DoF G1 (waist roll/pitch, wrist
  pitch/yaw deleted); csv_to_npz maps 29-joint CSVs by name and refuses silent
  truncation
 
