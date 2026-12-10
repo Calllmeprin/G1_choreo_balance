@@ -97,22 +97,51 @@ def deploy_spec(robot: robot_config.RobotConfig, control_dt: float,
 # ---------------------------------------------------------------------------
 
 
-def contract_params(nj: int) -> dict | None:
-  """alpha / action bounds from $DR_CONTRACT, or None if there is none."""
+def last_action_slice(terms: list[tuple[str, int, int]]) -> tuple[int, int]:
+  """[start, end) of the NEWEST last-action frame in the flat actor obs.
+
+  terms: (name, size per frame, history) in concatenation order; a term with
+  history H is stored oldest..newest (reaf), so the newest frame is the last
+  `size` values of its block. The last action is NOT always the final term:
+  an organizer spec (robots/obs_spec.py) appends its extra terms after it.
+  """
+  off, found = 0, None
+  for name, size, hist in terms:
+    block = size * (hist + 1)
+    if name in ("last_action", "actions"):
+      if found is not None:
+        raise ValueError("two last-action terms in the actor layout")
+      found = (off + block - size, off + block)
+    off += block
+  if found is None:
+    raise ValueError("the actor layout has no last_action term: a low-pass"
+                     " contract cannot be baked (it needs the previous output)")
+  return found
+
+
+def contract_params(nj: int, la: tuple[int, int] | None = None) -> dict | None:
+  """alpha / action bounds from $DR_CONTRACT, or None if there is none.
+
+  la: last_action_slice() of the actor layout (default: the last nj values).
+  """
   import dr  # pipeline/dr.py  # pylint: disable=g-import-not-at-top
   comps = dr.parse_spec(os.environ.get("DR_CONTRACT", ""))
   if not comps:
     return None
   alpha = dr.RANGES.lpf_alpha if "lpf" in comps else 1.0
   lo, hi = dr.action_bounds() if "cliptargets" in comps else ([-1e9] * nj, [1e9] * nj)
+  start, end = la if la is not None else (-nj, None)
+  if end is not None and end - start != nj:
+    raise ValueError(f"last_action slice {la} is not {nj} wide")
   return {"components": list(comps), "alpha": alpha, "action_lo": lo,
-          "action_hi": hi, "nj": nj}
+          "action_hi": hi, "nj": nj, "last_action_start": start,
+          "last_action_end": end}
 
 
 def apply_contract_torch(a, obs, c):
   """Reference implementation (used for the parity check)."""
   import torch  # pylint: disable=g-import-not-at-top
-  prev = obs[..., -c["nj"]:]
+  prev = obs[..., c["last_action_start"]:c["last_action_end"]]
   y = c["alpha"] * a + (1.0 - c["alpha"]) * prev
   lo = torch.as_tensor(c["action_lo"], dtype=y.dtype, device=y.device)
   hi = torch.as_tensor(c["action_hi"], dtype=y.dtype, device=y.device)
@@ -124,20 +153,24 @@ def bake_contract_jit(path: str, c: dict) -> None:
 
   class Wrapped(torch.nn.Module):
 
-    def __init__(self, net, alpha: float, lo, hi, nj: int):
+    def __init__(self, net, alpha: float, lo, hi, start: int, end: int):
       super().__init__()
       self.net = net
       self.alpha = alpha
-      self.nj = nj
+      self.start = start
+      self.end = end
       self.register_buffer("lo", torch.tensor(lo, dtype=torch.float32))
       self.register_buffer("hi", torch.tensor(hi, dtype=torch.float32))
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
       a = self.net(obs)
-      y = self.alpha * a + (1.0 - self.alpha) * obs[..., -self.nj:]
+      y = self.alpha * a + (1.0 - self.alpha) * obs[..., self.start:self.end]
       return torch.maximum(torch.minimum(y, self.hi), self.lo)
 
-  w = Wrapped(torch.jit.load(path), c["alpha"], c["action_lo"], c["action_hi"], c["nj"])
+  end = c["last_action_end"]
+  # TorchScript wants ints: end None ("to the end", start = -nj) -> a huge end.
+  w = Wrapped(torch.jit.load(path), c["alpha"], c["action_lo"], c["action_hi"],
+              int(c["last_action_start"]), 2**62 if end is None else int(end))
   torch.jit.save(torch.jit.script(w), path)
 
 
@@ -154,8 +187,10 @@ def bake_contract_onnx(path: str, c: dict) -> None:
     node.output[:] = [raw if o == out_name else o for o in node.output]
   f32 = lambda x: np.asarray(x, dtype=np.float32)  # pylint: disable=unnecessary-lambda-assignment
   g.initializer.extend([
-      numpy_helper.from_array(np.array([-c["nj"]], np.int64), "dr_start"),
-      numpy_helper.from_array(np.array([np.iinfo(np.int64).max], np.int64), "dr_end"),
+      numpy_helper.from_array(np.array([c["last_action_start"]], np.int64), "dr_start"),
+      numpy_helper.from_array(np.array([np.iinfo(np.int64).max
+                                        if c["last_action_end"] is None
+                                        else c["last_action_end"]], np.int64), "dr_end"),
       numpy_helper.from_array(np.array([1], np.int64), "dr_axes"),
       numpy_helper.from_array(f32(c["alpha"]), "dr_alpha"),
       numpy_helper.from_array(f32(1.0 - c["alpha"]), "dr_beta"),
@@ -258,29 +293,52 @@ def main() -> int:
             file=sys.stderr)
 
   # --- 2) Parity: exported TorchScript vs training-time policy on real obs. ---
-  contract = contract_params(robot.nj)
+  # Where the last action sits in the actor obs: from the kit's training
+  # layout when there is one (its extra terms come AFTER last_action), else
+  # from robots/<name>.yaml.
+  if plan is not None:
+    la_terms = [(n, obs_spec.term_size(n, robot.nj), h) for n, h in plan.train_terms]
+  else:
+    la_terms = [(n, s, 0) for n, s in
+                robot.actor_obs_layout(not args.no_state_estimation)]
+  contract = (contract_params(robot.nj, last_action_slice(la_terms))
+              if os.environ.get("DR_CONTRACT") else None)
   if contract:
+    # With --kit_spec the ONNX was renamed above; bake into the file that is
+    # there (the adapter then wraps the baked net).
+    onnx_file = "policy_train_layout.onnx" if plan is not None else "policy.onnx"
     bake_contract_jit(os.path.join(args.out_dir, "policy.pt"), contract)
     if onnx_ok:
-      bake_contract_onnx(os.path.join(args.out_dir, "policy.onnx"), contract)
+      bake_contract_onnx(os.path.join(args.out_dir, onnx_file), contract)
     print(f"[export] baked policy contract {contract['components']}"
-          f" (alpha={contract['alpha']}) into policy.pt"
-          f"{' and policy.onnx' if onnx_ok else ''}")
+          f" (alpha={contract['alpha']}, last_action obs"
+          f" [{contract['last_action_start']}:{contract['last_action_end']}])"
+          f" into policy.pt{' and ' + onnx_file if onnx_ok else ''}")
 
   jit = torch.jit.load(os.path.join(args.out_dir, "policy.pt"))
   obs, _ = loaded.vec.reset()
   max_diff = 0.0
+  # Independent check of the slice: what the env applied at step t must show
+  # up as the last-action obs at t+1 (play mode: no obs noise). Catches a
+  # wrong offset, which the parity above cannot (both sides use the slice).
+  feedback_diff, prev_want = 0.0, None
   for _ in range(50):  # 1 s of real observations
     with torch.no_grad():
       a_ref = loaded.policy(obs)
       flat = obs["policy"].detach().to("cpu", torch.float32)
+      if contract and prev_want is not None:
+        seen = flat[..., contract["last_action_start"]:contract["last_action_end"]]
+        feedback_diff = max(feedback_diff, float((seen - prev_want).abs().max()))
       a_jit = jit(flat)
       # With a contract the file outputs the filtered/clamped action, which
       # is what the env applies (and shows as next "last action").
       want = (apply_contract_torch(a_ref.cpu(), flat, contract) if contract
               else a_ref.cpu())
       max_diff = max(max_diff, float((want - a_jit).abs().max()))
-      obs, _, _, _ = loaded.vec.step(a_ref)
+      prev_want = want
+      obs, _, dones, _ = loaded.vec.step(a_ref)
+      if bool(torch.as_tensor(dones).any()):
+        prev_want = None   # reset zeroes the filter: nothing to compare
 
   # --- 3) Contract file. ---
   spec = deploy_spec(robot, loaded.control_dt, int(flat.shape[-1]),
@@ -305,6 +363,7 @@ def main() -> int:
   if contract:
     spec["policy_contract"] = {
         **contract,
+        "feedback_max_abs_diff": feedback_diff,
         "note": ("Baked into policy.pt/onnx: output = clamp(alpha*net(obs) +"
                  " (1-alpha)*obs[last_action], lo, hi). Feed the output back"
                  " as last_action unchanged; apply q = default + scale*action."),
@@ -323,6 +382,12 @@ def main() -> int:
     print("[export] robot config disagrees with the Playground:"
           f" {spec['config_vs_playground_mismatches']}", file=sys.stderr)
     return 5
+  if contract and feedback_diff > 1e-4:
+    print(f"[export] POLICY CONTRACT SLICE WRONG: the action the env applied"
+          f" differs from obs[{contract['last_action_start']}:"
+          f"{contract['last_action_end']}] next step by {feedback_diff:.2e}",
+          file=sys.stderr)
+    return 6
   return 0 if max_diff < 1e-4 else 4
 
 
