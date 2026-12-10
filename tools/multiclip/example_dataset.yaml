@@ -1,0 +1,16 @@
+# Example multi-clip set (~6 min of motion): 2 dances + 2 walks + 1 short
+# video clip, slices chosen to skip the known lint flags (tilt/low root:
+# dance1 106/115 s, dance2 27-33 s and 93 s, walk2 178 s).
+# LAFAN1-derived clips are team-only: the built CSV stays on the machine.
+csv_robot: g1_29
+join: stance
+stance_hold_s: 0.5
+stance_blend_s: 1.0
+clean: smooth,speed,limits
+clips:
+  - {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 0, end_s: 100}
+  - {csv: ~/clips/dance2_subject1.csv, start_s: 0, end_s: 27}
+  - {csv: ~/clips/dance2_subject1.csv, start_s: 34, end_s: 92}
+  - {csv: ~/g1_choreo_balance/motions/walk1_subject1.csv, start_s: 0, end_s: 60}
+  - {csv: ~/clips/walk2_subject1.csv, start_s: 0, end_s: 60}
+  - {csv: ~/clips/dance_pexels_gmr.csv, fps: 25, weight: 3}

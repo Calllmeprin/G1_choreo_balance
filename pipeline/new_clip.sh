@@ -32,6 +32,11 @@
 #   PUSH_MULT    training push multiplier (as variants/pypush.sh), opt-in
 #   EVAL_MAX_S   cap of the eval/render episode in s (default 20; 0 = whole
 #                clip, e.g. a full song)
+#   CLEAN        opt-in motion cleanup before prep (tools/motion_clean):
+#                CLEAN=report -> $RUN/clean.json only (never stops the run);
+#                CLEAN=smooth,speed,limits,slide -> trains on $RUN/clean.csv.
+#                Do not add `trim` together with START_S/END_S or SEAMS (it
+#                shifts the timeline). UNTESTED in a GPU run.
 #   SEAMS        seams sidecar of a chained routine (default: <clip>.seams.json
 #                next to the CSV if it exists) -> seam metrics in the report
 #   CSV_FPS      frame rate of the CSV (default: sidecar "fps", else 30)
@@ -143,6 +148,18 @@ SEAMS_SIDE="${SEAMS:-${CLIP%.csv}.seams.json}"
 if [[ -z "${CSV_FPS:-}" && -f "$SEAMS_SIDE" ]]; then
   CSV_FPS="$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1],encoding='utf-8')).get('fps') or '')" "$SEAMS_SIDE")"
 fi
+SRC_CLIP="$CLIP"   # seams sidecar is looked up next to the ORIGINAL csv
+if [[ -n "${CLEAN:-}" ]]; then
+  if [[ "$CLEAN" == report ]]; then
+    "$PY" "$REPO/tools/motion_clean/clean_motion.py" --robot="$ROBOT" --csv="$CLIP" \
+        --report="$RUN/clean.json" || echo "!! clean report: flags left (see $RUN/clean.json)"
+  else
+    "$PY" "$REPO/tools/motion_clean/clean_motion.py" --robot="$ROBOT" --csv="$CLIP" \
+        --fix="$CLEAN" --out="$RUN/clean.csv" --report="$RUN/clean.json" \
+      || echo "!! clean: hard flags left after fixes (see $RUN/clean.json); lint decides"
+    [[ -f "$RUN/clean.csv" ]] && CLIP="$RUN/clean.csv"
+  fi
+fi
 PREP_ARGS=(--input_csv="$CLIP" --out_dir="$RUN"
            --start_s="${START_S:-0}" --speed="${SPEED:-1.0}")
 [[ -n "${CSV_FPS:-}" ]] && { PREP_ARGS+=(--input_fps="$CSV_FPS"); echo "== CSV frame rate: $CSV_FPS fps"; }
@@ -159,7 +176,7 @@ EVAL_MAX_S="${EVAL_MAX_S:-20}"
 EP_SECS="$("$PY" -c "import json;d=json.load(open('$RUN/lint.json'))['duration_s'];c=float('$EVAL_MAX_S') or 1e9;print(max(1.0,min(c,round(d-0.5,1))))")"
 
 # Seams of a chained routine, mapped onto the robot timeline (slice + SPEED).
-SEAMS="${SEAMS:-${CLIP%.csv}.seams.json}"
+SEAMS="${SEAMS:-${SRC_CLIP%.csv}.seams.json}"
 SEAM_ARGS=()
 if [[ -f "$SEAMS" ]]; then
   "$PY" "$REPO/eval/seams.py" shift "$SEAMS" "$RUN/seams.json" \

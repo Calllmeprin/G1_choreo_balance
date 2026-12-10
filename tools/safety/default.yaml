@@ -113,6 +113,8 @@ push:
 # warn_only: [check names] -> those checks only WARN in this scenario.
 # More (opt-in) scenario keys for state-estimator errors and control timing:
 # see tools/safety/extra_estimator.yaml and tools/safety/extra_timing.yaml.
+# push_schedule: [[t_s, vx, vy, vz, wroll, wpitch, wyaw], ...] = scripted
+# world-frame root velocity kicks at fixed times (test-motion set, tools/testset).
 # --------------------------------------------------------------------------
 scenarios:
   nominal: {required: true}

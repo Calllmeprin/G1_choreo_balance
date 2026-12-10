@@ -558,6 +558,22 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
                      ("x", "y", "z", "roll", "pitch", "yaw")], float) * push_scale
   next_push = rng.uniform(*pcfg["interval_s"]) if push_scale > 0 else np.inf
   t_now = 0.0
+  # Opt-in scripted pushes (test-motion set, "balance" category):
+  #   push_schedule: [[t_s, vx, vy, vz, wroll, wpitch, wyaw], ...]
+  # world-frame root velocity deltas (m/s, rad/s) applied once at t_s, on top
+  # of (or instead of, with push_scale 0) the random training-style pushes.
+  sched = sorted([list(map(float, e)) for e in sc.get("push_schedule", [])])
+  for e in sched:
+    if len(e) != 7:
+      raise ValueError(f"push_schedule entry needs 7 numbers, got {e}")
+
+  def apply_push(dv: np.ndarray) -> None:
+    rq = data.qpos[sm.root_q + 3:sm.root_q + 7]
+    v = sm.root_v
+    data.qvel[v:v + 3] += dv[:3]
+    ang_w = quat_to_mat(rq) @ data.qvel[v + 3:v + 6] + dv[3:]
+    data.qvel[v + 3:v + 6] = quat_to_mat(rq).T @ ang_w
+    log.pushes += 1
 
   # --- contact bookkeeping -------------------------------------------------------
   bid = model.geom_bodyid
@@ -638,14 +654,10 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     # 3) pushes: add a random root velocity every U(interval) s
     t_now += tick_dt
     if t_now >= next_push:
-      dv = rng.uniform(ranges[:, 0], ranges[:, 1])
-      rq = data.qpos[sm.root_q + 3:sm.root_q + 7]
-      v = sm.root_v
-      data.qvel[v:v + 3] += dv[:3]
-      ang_w = quat_to_mat(rq) @ data.qvel[v + 3:v + 6] + dv[3:]
-      data.qvel[v + 3:v + 6] = quat_to_mat(rq).T @ ang_w
+      apply_push(rng.uniform(ranges[:, 0], ranges[:, 1]))
       next_push = t_now + rng.uniform(*pcfg["interval_s"])
-      log.pushes += 1
+    while sched and t_now >= sched[0][0]:
+      apply_push(np.asarray(sched.pop(0)[1:], float))
 
     # 4) state checks and the training terminations (vs the reference frame now)
     tn = frame_at(k)
