@@ -17,6 +17,16 @@
 #   EXPORT=1     also export TorchScript/ONNX + deploy_spec.json
 #   ROBOT        robots/<name>.yaml to use            (default g1_29)
 #   FORCE=1      train even if the clip lint flags something
+#   RETARGET     drop | ik (default drop). How a G1-29 CSV becomes a G1-23/R1
+#                clip. drop = copy joints by name (missing waist/wrist joints
+#                are just lost; torso tilts up to ~30 deg off on dance clips).
+#                ik = tools/retarget/robot_ik.py whole-body IK on the target
+#                robot (torso, feet, hands match the source). CPU, ~10 s per
+#                2-min clip, cached in runs/retarget_cache/. No-op for g1_29.
+#                IK tilts the pelvis more (it takes the missing waist pitch):
+#                lint may flag tilted_root where drop did not. Compromise:
+#   RETARGET_TORSO_BLEND  0..1 (default 1.0) share of the source torso
+#                orientation the IK matches; 0.5 = half way from drop.
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -75,9 +85,36 @@ COMMIT="$(git -C "$MJP_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "== playground branch=$BRANCH commit=$COMMIT device=$DEVICE robot=$ROBOT env=$ENV_ID playground_env=[$PG_ENV]"
 
 # ---------------------------------------------------------------------------
+# 0b) Optional IK retarget of a G1-29 clip to the target robot (CPU, seconds).
+#     The cache key includes the clip's hash so an edited clip is redone.
+# ---------------------------------------------------------------------------
+RETARGET="${RETARGET:-drop}"
+PREP_CSV="$CLIP"
+if [[ "$RETARGET" == ik && "$ROBOT" != g1_29 ]]; then
+  NCOL="$(head -1 "$CLIP" | awk -F, '{print NF}')"
+  if [[ "$NCOL" == 36 ]]; then
+    H="$(sha256sum "$CLIP" | cut -c1-10)"
+    TB="${RETARGET_TORSO_BLEND:-1.0}"; export RETARGET_TORSO_BLEND="$TB"
+    PREP_CSV="$REPO/runs/retarget_cache/$ROBOT/${NAME}_${H}_ik_tb${TB}.csv"
+    if [[ ! -f "$PREP_CSV" ]]; then
+      ( cd "$REPO" && CUDA_VISIBLE_DEVICES= "$PY" tools/retarget/robot_ik.py \
+          --robot "$ROBOT" --in_csv "$CLIP" --out_csv "$PREP_CSV.tmp" ) \
+        && mv "$PREP_CSV.tmp" "$PREP_CSV" || { echo "!! IK retarget failed"; exit 2; }
+    fi
+    echo "== retarget: ik ($PREP_CSV)"
+  else
+    echo "== retarget: ik requested but $CLIP has $NCOL columns (not a G1-29 CSV); using it as is"
+  fi
+elif [[ "$RETARGET" != drop && "$RETARGET" != ik ]]; then
+  echo "!! RETARGET must be drop or ik, got '$RETARGET'"; exit 2
+else
+  echo "== retarget: $RETARGET$([[ "$ROBOT" == g1_29 ]] && echo ' (no-op for g1_29)')"
+fi
+
+# ---------------------------------------------------------------------------
 # 1) Prepare + lint the clip (seconds). Exit code 2 = lint flagged something.
 # ---------------------------------------------------------------------------
-PREP_ARGS=(--input_csv="$CLIP" --out_dir="$RUN"
+PREP_ARGS=(--input_csv="$PREP_CSV" --out_dir="$RUN"
            --start_s="${START_S:-0}" --speed="${SPEED:-1.0}")
 [[ -n "${END_S:-}" ]] && PREP_ARGS+=(--end_s="$END_S")
 [[ "${FORCE:-0}" == 1 ]] && PREP_ARGS+=(--force)
