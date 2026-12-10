@@ -45,3 +45,17 @@ Warm start from our G1-29 checkpoints is not possible for either robot (action d
 - R1 specifics: DoF count (26 per secondary sources, variants 20/24 exist), joint names, link names, mass. None of this is verified.
 - ONNX details: input/output names, batch dim, opset, whether they normalize observations themselves (our ONNX contains the normalizer; double normalization would break the policy).
 - How the eval env scores policies (pushes? terrain? episode length?), which decides how much push robustness training is worth.
+
+## G1 23-DoF prototype (done 2026-12-10, before the kit)
+
+- **Model:** menagerie `g1_mjlab.xml` with 6 joints deleted (waist roll/pitch, both wrist pitch/yaw), so those links are welded at 0 rad, as on the real 23-DoF robot. Joint order = Unitree's 23-DoF DDS motor order (checked against `unitree_mujoco/unitree_robots/g1/g1_joint_index_dds.md`; reference copies in `~/src/unitree_assets/`). Body ids are unchanged, so the 14 tracked bodies keep their names; the hand body is `*_wrist_yaw_link` (official 23-DoF MJCF calls it `*_wrist_roll_rubber_hand`).
+- **Playground:** branch `ness-g23` (patch in `patches/playground/ness-g23/`), switched by `G1_VARIANT=23`. Our code sets it from `robots/g1_23.yaml` (`playground_env`), and refuses to run if `G1_VARIANT` disagrees with `ROBOT`.
+- **Clips:** 36-column G1-29 CSVs are accepted (`motion_csv.also_accept_robot: g1_29`); prep_motion drops the 6 columns by name.
+- **Shapes:** actor obs 130 (124 with `NO_SE=1`), action 23.
+- **Verified on CPU:** config matches the Playground; prep, 2-iteration training, quick eval, export, `validate_onnx.py --robot g1_23` all pass through `ROBOT=g1_23 pipeline/new_clip.sh`.
+- **Run it:**
+  ```bash
+  git -C ~/mujoco_playground switch ness-g23     # or a worktree + PYTHONPATH
+  ROBOT=g1_23 pipeline/new_clip.sh clip.csv 3000
+  ```
+- **Not yet known:** mass and inertia of the real 23-DoF hands (rubber hands vs the 29-DoF wrist links), and whether the kit's MJCF differs. Replace the model with the kit's when it arrives; the env var switch stays.

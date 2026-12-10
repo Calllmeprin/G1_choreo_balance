@@ -16,6 +16,7 @@ description: Unitree G1 29-DoF (menagerie g1_mjlab.xml), Playground G1WholeBodyT
 env_id: G1WholeBodyTracking                       # Playground registry id
 playground_device_module: mujoco_playground.robots.g1.sim.device   # null for a robot the Playground does not know
 playground_task_module: mujoco_playground.tasks.whole_body.tracking.task
+playground_env: {G1_VARIANT: "29"}                # read by the Playground's g1 device.py at import (branch ness-g23)
 root_body: pelvis                                 # from playground
 anchor_body: torso_link                           # from playground (task.py ANCHOR_BODY_NAME)
 standing_root_height_m: 0.76                      # from playground (KNEES_BENT_ROOT_POS z)

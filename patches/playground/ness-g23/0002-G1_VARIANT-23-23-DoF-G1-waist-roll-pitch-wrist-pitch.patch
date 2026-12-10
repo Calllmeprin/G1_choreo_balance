@@ -1,0 +1,160 @@
+From 397529ee84982487dafd8506edf63286101dace9 Mon Sep 17 00:00:00 2001
+From: ness <noreply@local>
+Date: Thu, 10 Dec 2026 17:28:05 +0700
+Subject: [PATCH 2/2] G1_VARIANT=23: 23-DoF G1 (waist roll/pitch, wrist
+ pitch/yaw deleted); csv_to_npz maps 29-joint CSVs by name and refuses silent
+ truncation
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ mujoco_playground/robots/g1/sim/device.py     | 30 +++++++++++++-
+ mujoco_playground/robots/g1/sim/scene.py      |  7 ++++
+ .../tasks/whole_body/tracking/csv_to_npz.py   | 40 ++++++++++++++++++-
+ 3 files changed, 75 insertions(+), 2 deletions(-)
+
+diff --git a/mujoco_playground/robots/g1/sim/device.py b/mujoco_playground/robots/g1/sim/device.py
+index b0031c1..b9753af 100644
+--- a/mujoco_playground/robots/g1/sim/device.py
++++ b/mujoco_playground/robots/g1/sim/device.py
+@@ -12,9 +12,19 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+-"""Unitree G1 robot constants."""
++"""Unitree G1 robot constants.
++
++Two variants share this module, chosen by the G1_VARIANT environment variable
++at import time (set it before importing mujoco_playground):
++  29 (default)  29-DoF G1, menagerie g1_mjlab.xml as is.
++  23            23-DoF G1: same model with waist roll/pitch and both wrist
++                pitch/yaw joints removed (scene.py deletes them, so those
++                links become rigid at 0 rad, as on the real 23-DoF robot).
++                Joint order = Unitree 23-DoF DDS motor order.
++"""
+ 
+ import dataclasses
++import os
+ 
+ from reaf.simulation.torch import mujoco_types
+ 
+@@ -169,6 +179,24 @@ JOINT_NAMES: tuple[str, ...] = (
+     "right_wrist_yaw_joint",
+ )
+ 
++G1_VARIANT = os.environ.get("G1_VARIANT", "29")
++if G1_VARIANT not in ("29", "23"):
++  raise ValueError(f"G1_VARIANT must be 29 or 23, got {G1_VARIANT!r}")
++
++# Joints that exist in g1_mjlab.xml but not on the 23-DoF robot.
++REMOVED_JOINTS_23: tuple[str, ...] = (
++    "waist_roll_joint",
++    "waist_pitch_joint",
++    "left_wrist_pitch_joint",
++    "left_wrist_yaw_joint",
++    "right_wrist_pitch_joint",
++    "right_wrist_yaw_joint",
++)
++REMOVED_JOINTS: tuple[str, ...] = (
++    REMOVED_JOINTS_23 if G1_VARIANT == "23" else ()
++)
++JOINT_NAMES = tuple(n for n in JOINT_NAMES if n not in REMOVED_JOINTS)
++
+ NUM_JOINTS = len(JOINT_NAMES)
+ 
+ # action_scale[joint] = 0.25 * effort_limit / stiffness.
+diff --git a/mujoco_playground/robots/g1/sim/scene.py b/mujoco_playground/robots/g1/sim/scene.py
+index c6a119e..74083bc 100644
+--- a/mujoco_playground/robots/g1/sim/scene.py
++++ b/mujoco_playground/robots/g1/sim/scene.py
+@@ -109,9 +109,16 @@ def _apply_tracking_mujoco_options(spec: mujoco.MjSpec) -> None:
+   spec.option.impratio = 1.0
+ 
+ 
++def _remove_joints(spec: mujoco.MjSpec) -> None:
++  """Deletes device.REMOVED_JOINTS (G1_VARIANT=23); their links weld at 0."""
++  for name in device.REMOVED_JOINTS:
++    spec.delete(spec.joint(name))
++
++
+ def g1_robot_spec(xml_uri: str | None = None) -> mujoco.MjSpec:
+   """Builds the G1 robot MjSpec with collision, actuators, and keyframe."""
+   spec = asset.get(xml_uri or device.G1_XML_URI).spec()
++  _remove_joints(spec)
+   _apply_full_collision(spec)
+   _add_actuators(spec)
+   _add_init_state_keyframe(spec)
+diff --git a/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py b/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
+index 9fc3363..b4e72e3 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
++++ b/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
+@@ -30,6 +30,7 @@ from absl import app
+ from absl import flags
+ from etils import epath
+ import mujoco
++from mujoco_playground.robots.g1.sim import device as g1_device
+ from mujoco_playground.robots.g1.sim import scene as g1_scene
+ import numpy as np
+ import scipy.interpolate as scipy_interpolate
+@@ -51,6 +52,41 @@ _OUTPUT_FPS = flags.DEFINE_float(
+ )
+ 
+ 
++def _select_joint_columns(joint_pos: np.ndarray) -> np.ndarray:
++  """Maps CSV joint columns to the model's joints; refuses a silent mismatch.
++
++  A 29-joint CSV (LAFAN1 / GMR layout) is accepted for the 23-DoF variant: the
++  waist roll/pitch and wrist pitch/yaw columns are dropped by name.
++  """
++  n = joint_pos.shape[1]
++  if n == g1_device.NUM_JOINTS:
++    return joint_pos
++  if n == len(_CSV_29_ORDER) and g1_device.REMOVED_JOINTS:
++    keep = [_CSV_29_ORDER.index(j) for j in g1_device.JOINT_NAMES]
++    print(f"CSV has {n} joints; keeping the {len(keep)} of G1_VARIANT="
++          f"{g1_device.G1_VARIANT} (dropped {list(g1_device.REMOVED_JOINTS)})")
++    return joint_pos[:, keep]
++  raise ValueError(
++      f"CSV has {n} joint columns but the G1_VARIANT={g1_device.G1_VARIANT}"
++      f" model has {g1_device.NUM_JOINTS}. Refusing to truncate or pad.")
++
++
++# Joint column order of 29-joint motion CSVs (LAFAN1 G1 retarget, GMR).
++_CSV_29_ORDER: tuple[str, ...] = (
++    "left_hip_pitch_joint", "left_hip_roll_joint", "left_hip_yaw_joint",
++    "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
++    "right_hip_pitch_joint", "right_hip_roll_joint", "right_hip_yaw_joint",
++    "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
++    "waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint",
++    "left_shoulder_pitch_joint", "left_shoulder_roll_joint",
++    "left_shoulder_yaw_joint", "left_elbow_joint", "left_wrist_roll_joint",
++    "left_wrist_pitch_joint", "left_wrist_yaw_joint",
++    "right_shoulder_pitch_joint", "right_shoulder_roll_joint",
++    "right_shoulder_yaw_joint", "right_elbow_joint", "right_wrist_roll_joint",
++    "right_wrist_pitch_joint", "right_wrist_yaw_joint",
++)
++
++
+ def load_and_interpolate(csv_path, in_fps, out_fps):
+   """Loads a motion CSV file and interpolates it to the target FPS.
+ 
+@@ -72,6 +108,7 @@ def load_and_interpolate(csv_path, in_fps, out_fps):
+   base_pos = motion[:, :3]
+   base_quat_xyzw = motion[:, 3:7]
+   joint_pos = motion[:, 7:]
++  joint_pos = _select_joint_columns(joint_pos)
+ 
+   frames = motion.shape[0]
+   duration = (frames - 1) / in_fps
+@@ -142,7 +179,8 @@ def main(argv):
+     data.qpos[:3] = pos[i]
+     data.qpos[3:7] = quat[i]
+ 
+-    nj = min(joints.shape[1], model.nq - 7)
++    nj = joints.shape[1]
++    assert nj == model.nq - 7, (nj, model.nq - 7)
+     data.qpos[7 : 7 + nj] = joints[i, :nj]
+ 
+     data.qvel[:3] = linvel[i]
+-- 
+2.43.0
+

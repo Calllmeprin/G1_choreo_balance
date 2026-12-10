@@ -24,7 +24,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from robots import robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
 
 # Playground env id of the robot selected by $ROBOT (g1_29: G1WholeBodyTracking).
-ENV_ID = robot_config.load().env_id
+_ROBOT = robot_config.load()
+robot_config.apply_playground_env(_ROBOT)  # before any mujoco_playground import
+ENV_ID = _ROBOT.env_id
 
 
 @dataclasses.dataclass

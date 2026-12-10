@@ -59,6 +59,7 @@ except ImportError:  # pragma: no cover
 import sys as _sys  # pylint: disable=g-import-not-at-top,wrong-import-position,wrong-import-order
 _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from robots import robot_config as _robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
+_robot_config.apply_playground_env(_robot_config.load())  # before mujoco_playground imports
 
 _ENV = flags.DEFINE_string(
     "env", _robot_config.load().env_id,

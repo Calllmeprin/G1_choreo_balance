@@ -79,6 +79,12 @@ def load_csv(path: str, robot: robot_config.RobotConfig | None = None
   """Loads the motion CSV and checks the column count for the robot."""
   robot = robot or _ROBOT
   motion = np.loadtxt(path, delimiter=",", ndmin=2)
+  mapped = robot_config.map_csv_columns(motion, robot)
+  if mapped is not motion:
+    print(f"[prep_motion] {path}: {motion.shape[1]}-column CSV of"
+          f" {robot.csv_source_robot} mapped by joint name to {robot.name}"
+          f" ({mapped.shape[1]} columns)", file=sys.stderr)
+    motion = mapped
   if motion.shape[1] != robot.csv_num_cols:
     raise ValueError(
         f"{path}: expected {robot.csv_num_cols} columns (pos3 + quat4 +"
@@ -238,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
   if not 0.2 <= args.speed <= 2.0:
     p.error("--speed outside [0.2, 2.0] is almost certainly a typo.")
   robot = robot_config.load(args.robot) if args.robot else _ROBOT
+  robot_config.apply_playground_env(robot)  # csv_to_npz subprocess inherits it
   if args.input_fps is None:
     args.input_fps = robot.csv_input_fps
 

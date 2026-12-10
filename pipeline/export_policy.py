@@ -101,6 +101,7 @@ def main() -> int:
   # with has_state_estimation=False has a narrower input and will fail to load
   # here; that error is the correct outcome until the env is built to match.
   robot = robot_config.load(args.robot)
+  robot_config.apply_playground_env(robot)  # error if it disagrees with $ROBOT
   loaded = _sim.load(args.motion, args.checkpoint, args.device,
                      env_id=robot.env_id)
   os.makedirs(args.out_dir, exist_ok=True)

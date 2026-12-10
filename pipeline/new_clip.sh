@@ -55,6 +55,10 @@ SAVE_EVERY="${SAVE_EVERY:-100}"
 SEED="${SEED:-0}"
 export ROBOT="${ROBOT:-g1_29}"   # read by prep_motion/benchmark/_sim/export
 ENV_ID="$(cd "$REPO" && "$PY" -c "from robots import robot_config as r; print(r.load().env_id)")"
+# Robot-specific Playground switches (e.g. G1_VARIANT=23), exported so the
+# training subprocess imports the right robot. Fails if already set otherwise.
+PG_ENV="$(cd "$REPO" && "$PY" -c "from robots import robot_config as r; c=r.load(); r.apply_playground_env(c); print(' '.join(f'{k}={v}' for k,v in c.playground_env.items()))")"
+for kv in $PG_ENV; do export "$kv"; done
 
 NAME="$(basename "$CLIP" .csv)"
 RUN="$REPO/runs/${NAME}_$(date +%m%d_%H%M)"
@@ -68,7 +72,7 @@ echo "== run folder: $RUN"
 # every run. A run without this line is a run you cannot explain later.
 BRANCH="$(git -C "$MJP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 COMMIT="$(git -C "$MJP_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-echo "== playground branch=$BRANCH commit=$COMMIT device=$DEVICE robot=$ROBOT env=$ENV_ID"
+echo "== playground branch=$BRANCH commit=$COMMIT device=$DEVICE robot=$ROBOT env=$ENV_ID playground_env=[$PG_ENV]"
 
 # ---------------------------------------------------------------------------
 # 1) Prepare + lint the clip (seconds). Exit code 2 = lint flagged something.

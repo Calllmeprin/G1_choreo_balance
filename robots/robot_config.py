@@ -74,6 +74,16 @@ class RobotConfig:
     return self.raw.get("playground_device_module")
 
   @property
+  def playground_env(self) -> dict[str, str]:
+    """Env vars the Playground must see BEFORE it is imported (e.g. G1_VARIANT)."""
+    return {str(k): str(v) for k, v in (self.raw.get("playground_env") or {}).items()}
+
+  @property
+  def csv_source_robot(self) -> str | None:
+    """Another robot whose motion CSVs this robot accepts (columns mapped by name)."""
+    return (self.raw.get("motion_csv") or {}).get("also_accept_robot")
+
+  @property
   def control_hz(self) -> float:
     return float(self.raw["control_hz"])
 
@@ -229,6 +239,37 @@ def load(name_or_path: str | None = None) -> RobotConfig:
   return cfg
 
 
+def apply_playground_env(cfg: RobotConfig) -> None:
+  """Exports cfg.playground_env into os.environ for this process and children.
+
+  Call it at an entry point before anything imports mujoco_playground. A value
+  already set to something else is an error: the Playground reads these at
+  import time, so the process would silently build the wrong robot.
+  """
+  for k, v in cfg.playground_env.items():
+    cur = os.environ.get(k)
+    if cur is not None and cur != v:
+      raise RuntimeError(
+          f"robot {cfg.name} needs {k}={v} but the environment has {k}={cur}."
+          f" Unset {k} or pick the matching ROBOT.")
+    os.environ[k] = v
+
+
+def map_csv_columns(motion: "Any", cfg: RobotConfig) -> "Any":
+  """Maps a source robot's CSV (cfg.csv_source_robot) to cfg's joints by name.
+
+  Root columns (pos 3 + quat 4) are kept; joint columns are selected in cfg's
+  joint order. Returns the input unchanged if it already has cfg's width.
+  """
+  if motion.shape[1] == cfg.csv_num_cols or not cfg.csv_source_robot:
+    return motion
+  src = load(cfg.csv_source_robot)
+  if motion.shape[1] != src.csv_num_cols:
+    return motion  # caller reports the width error
+  idx = [7 + src.joint_names.index(j) for j in cfg.joint_names]
+  return motion[:, list(range(7)) + idx]
+
+
 def check_against_playground(cfg: RobotConfig, tol: float = 1e-9) -> list[str]:
   """Compares the YAML with the Playground device module the env really uses.
 
@@ -237,6 +278,7 @@ def check_against_playground(cfg: RobotConfig, tol: float = 1e-9) -> list[str]:
   """
   if not cfg.playground_device_module:
     return []
+  apply_playground_env(cfg)
   dev = importlib.import_module(cfg.playground_device_module)
   from reaf.simulation.torch import mujoco_types  # pylint: disable=g-import-not-at-top
 
