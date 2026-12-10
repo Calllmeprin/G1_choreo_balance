@@ -59,3 +59,13 @@ Warm start from our G1-29 checkpoints is not possible for either robot (action d
   ROBOT=g1_23 pipeline/new_clip.sh clip.csv 3000
   ```
 - **Not yet known:** mass and inertia of the real 23-DoF hands (rubber hands vs the 29-DoF wrist links), and whether the kit's MJCF differs. Replace the model with the kit's when it arrives; the env var switch stays.
+
+## Unitree R1: official MuJoCo model found (2026-12-10)
+
+This replaces the "unverified, 26 DoF" note above and in GMR_TARGETS.md.
+
+- **Source:** `unitreerobotics/unitree_mujoco`, `unitree_robots/r1/R1_C++.xml` + `scene.xml` + meshes (22 MB), added 2026-05-18, BSD-3-Clause. Local copy: `~/src/unitree_assets/unitree_mujoco` (sparse clone at `1eb6642`, also has `unitree_robots/g1/g1_23dof.xml`). An upper-body URDF (`unitree_ros/robots/r1_a5_description`, 13 joints incl. 2 head joints) also exists but has no legs.
+- **DoF: 24 real** = legs 12 + waist roll, yaw + arms 5 x 2 (shoulder pitch/roll/yaw, elbow, wrist roll). The file has 29 actuated joints with **the same names as the G1-29**, but 5 of them (`waist_pitch`, both `wrist_pitch`, `wrist_yaw`) are dummies: range 0 0, on bodies floating at z = 20 m, only to keep the 29-slot DDS layout. Unitree's own `g1_23dof.xml` uses the same trick for its 6 missing joints. No head joints in the MJCF.
+- **Size:** 28.9 kg, pelvis at 0.74 m standing (G1: 33-35 kg, 0.76 m). Torque limits 139 / 88 / 50 / 25 N·m, the same motor classes as G1 except no 5 N·m wrist motors.
+- **Actuators in the file are torque motors** (`<motor>`), so our PD position actuators would be added in code, as `scene.py` does for G1.
+- **What a Playground R1 device needs:** load this XML instead of `g1_mjlab.xml`, delete the 5 dummy joints and bodies, rename/flag collision geoms to the `*_collision` and foot regex convention, add IMU sensors, set armature/gains per joint, a standing keyframe, and the tracked-body list (no `*_wrist_yaw_link`: use `*_wrist_roll_link`). Joint names match the G1, so G1-29 CSVs can be mapped by name (drop 5 columns). Estimate 2-4 h, less than the 4-8 h above. Not started: waiting for Ness.
