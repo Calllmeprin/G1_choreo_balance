@@ -59,6 +59,39 @@ python pipeline/prep_motion.py --input_csv=clip.csv --out_dir=/tmp/x --lint_only
 python -m pytest pipeline/test_pipeline_logic.py -v
 ```
 
+## Robustness, routines and the auto report (opt-in, 11 Dec)
+
+Nothing below changes a default: a plain `new_clip.sh clip.csv 500` behaves as before.
+
+```bash
+# Sim-to-real DR on top of the task's own (COM, foot friction, pushes, obs noise):
+# action latency 0-40 ms (0-2 control steps), kp/kd x0.8-1.2, link mass x0.9-1.1 +
+# torso -1..+3 kg, foot friction 0.2-1.25 + joint friction 0-0.2 Nm, obs noise x1.5.
+# Ranges chosen to cover tools/safety_check.py's scenarios. Same obs/action
+# layout -> warm start works.
+DR=robust,cliptargets ...    # + clamp PD targets to the joint range (deploy must clamp too)
+DR=robust pipeline/new_clip.sh clip.csv 1000 warm.pt
+DR=delay,gains pipeline/new_clip.sh ...        # only some parts (pipeline/dr.py)
+
+# Full-song eval (no 20 s cap) and a nominal run also evaluated under DR (A/B):
+EVAL_MAX_S=0 EVAL_DR=robust pipeline/new_clip.sh song.csv 1000 warm.pt
+
+# Routine = several clips, stance at both ends, seams scored (tools/routine/README.md)
+python tools/routine/chain_clips.py routine.yaml --out ~/clips/routine1.csv
+DR=robust EVAL_MAX_S=0 pipeline/new_clip.sh ~/clips/routine1.csv 1000 warm.pt
+```
+
+| file | what |
+|---|---|
+| `pipeline/dr.py` | DR components and ranges, applied to the env config in memory (no Playground edit) |
+| `pipeline/train_hooks.py` | launches Playground `train.py` with DR / `PUSH_MULT` patched in; used only when one is set |
+| `eval/benchmark.py --dr=... --seams=...` | eval under DR; per-step body error + action rate around seams |
+| `eval/seams.py` | seam metrics (numpy only) and `shift` of a sidecar onto the run's slice/speed |
+| `tools/routine/chain_clips.py` | stance -> clip -> min-jerk blend -> clip -> stance, writes `.seams.json` |
+| `pipeline/run_report.py` | end of every run: `runs/<run>/report.md`, a row in `runs/timing_log.csv` (new columns appended at the end, an old header is upgraded in place) and in `runs/report_log.md` |
+
+Every run also keeps `dr.json` (exactly what was randomized) and, for routines, `seams.json`.
+
 ## Not verified yet (run these first, before trusting it on the day)
 
 This was written without a working simulator (the stack could not be installed where it was written). The pure-numpy parts are unit-tested; the rest is checked against the source of the pinned commit, not run.
