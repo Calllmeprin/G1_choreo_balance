@@ -31,11 +31,12 @@ echo "== repo: $(git -C "$REPO" rev-parse --abbrev-ref HEAD) $(git -C "$REPO" re
 git clone -q --no-hardlinks --branch "$(git -C "$REPO" rev-parse --abbrev-ref HEAD)" "$REPO" "$STAGE/repo"
 git -C "$STAGE/repo" remote remove origin
 
-MJP_BRANCH="$(git -C "$MJP_DIR" rev-parse --abbrev-ref HEAD)"
-echo "== playground: $MJP_BRANCH $(git -C "$MJP_DIR" rev-parse --short HEAD)"
+# Playground branch: ness-g23 = ness-w1 + G1_VARIANT switch (g1_29 unchanged, adds g1_23 and r1).
+MJP_BRANCH="${MJP_BRANCH:-ness-g23}"
+echo "== playground: $MJP_BRANCH $(git -C "$MJP_DIR" rev-parse --short "$MJP_BRANCH")"
 git clone -q --no-hardlinks --branch "$MJP_BRANCH" "$MJP_DIR" "$STAGE/playground"
 git -C "$STAGE/playground" remote remove origin
-# Playground git-clones mujoco_menagerie assets into <repo>/.local on first use (needs GitHub +
+# Playground git-clones mujoco_menagerie (and, for ROBOT=r1, unitree_mujoco) assets into <repo>/.local on first use (needs GitHub +
 # a writable dir). Ship the laptop's cache so the host never clones (and works offline).
 [[ -d "$MJP_DIR/.local" ]] && cp -a "$MJP_DIR/.local" "$STAGE/playground/.local" \
   || echo "!! no $MJP_DIR/.local asset cache: hosts will clone menagerie from GitHub on first run"
@@ -78,7 +79,7 @@ cp "$REPO/cloud/Dockerfile.dockerignore" "$STAGE/.dockerignore"   # legacy docke
 cat > "$STAGE/BUNDLE_INFO" <<INFO
 built=$STAMP host=$(hostname)
 repo=$(git -C "$REPO" rev-parse --abbrev-ref HEAD)@$(git -C "$REPO" rev-parse HEAD)
-playground=$MJP_BRANCH@$(git -C "$MJP_DIR" rev-parse HEAD)
+playground=$MJP_BRANCH@$(git -C "$MJP_DIR" rev-parse "$MJP_BRANCH")
 INFO
 
 TAR="$OUT/bearhuss_bundle_$STAMP.tar"

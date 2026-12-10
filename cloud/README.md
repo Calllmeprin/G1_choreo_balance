@@ -30,7 +30,7 @@ ls ~/bearhuss/runs/                          # checkpoints, eval CSV, demo.mp4, 
 ```
 With a prebuilt registry image, replace the install line with `BH_IMAGE=<image> bash bearhuss_bundle/install.sh --docker`.
 
-Playground version: branch **`ness-w1` at `a475ac3`** (the reward branch we actually train with; `e8fd2fb` in the top README is the older baseline commit).
+Playground version: branch **`ness-g23` at `66f8981`** = `ness-w1` (`a475ac3`, the reward branch we train with) + the `G1_VARIANT` switch for `ROBOT=g1_23` / `ROBOT=r1`; `ROBOT=g1_29` (default) behaves as on `ness-w1`. `e8fd2fb` in the top README is the older upstream baseline. Override with `MJP_BRANCH=ness-w1 cloud/make_bundle.sh`.
 
 `bh help` lists the verbs: `train` (= `pipeline/new_clip.sh`, same env vars: `NO_SE EXPORT NWORLD SEED START_S END_S SPEED FORCE ROBOT`), `smoke`, `gpu`, `validate` (ONNX), `check-interface`, `export`, `ckpt`, `py`, `shell`. They are the same in Docker and native mode.
 
@@ -73,7 +73,7 @@ Rule: driver ≥ 580 and sm ≥ 7.5 → `cu13`, else driver ≥ 525 → `cu12`, 
 - Why torch 2.13 for cu12: 2.15 (laptop) exists only as a CUDA 13 build. 2.13 is the newest cu129 build, and it is exactly what Playground's own `pyproject.toml` pins for its `cu12` group (`torch<2.14`, cu129 index).
 - Everything else (mujoco 4.0.2.dev1032121181, mujoco_warp f712636, rsl-rl 5.4.2, numpy, onnx...) is pinned to the laptop's versions in both flavours (`requirements/base.txt`, installed `--no-deps`).
 - Why not an `nvidia/cuda` base image: the CUDA in the image would have to be no newer than the host driver, which we cannot know in advance. With a plain base the only requirement is the driver minimum in the table, and `--gpus all` (NVIDIA Container Toolkit) injects the host's driver libraries, including EGL for headless rendering (`MUJOCO_GL=egl`; `osmesa` also installed as a fallback).
-- Menagerie robot assets: Playground git-clones them on first use. The bundle ships the laptop's cache (`playground/.local`), so the host needs no GitHub access for this.
+- Menagerie robot assets: Playground git-clones them on first use. The bundle ships the laptop's cache (`playground/.local`: menagerie + unitree_mujoco for R1), so the host needs no GitHub access for this.
 - V100 (sm_70, p3 instances) is **not supported**: neither torch build has sm_70 kernels (checked: both list sm_75 … sm_120). K80/P100 neither. Ask for g4dn (T4), g5 (A10G), g6 (L4), p4 (A100) or newer.
 
 ## What the bundle contains (`make_bundle.sh`)
