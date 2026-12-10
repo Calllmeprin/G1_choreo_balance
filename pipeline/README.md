@@ -42,11 +42,15 @@ pipeline/new_clip.sh ~/clips/dance2_subject3.csv 500 logs/dance_w1/model_2999.pt
 # Slice and slow down a clip; stop if the lint flags something
 START_S=5 END_S=25 SPEED=0.9 pipeline/new_clip.sh clip.csv 500
 
-# Real-robot-friendly observations + deploy export
+# Real-robot-friendly observations + deploy export (scratch only, see below)
 NO_SE=1 EXPORT=1 pipeline/new_clip.sh clip.csv 1000
 ```
 
-Every run lands in `runs/<clip>_<MMDD_HHMM>/` (`lint.json`, `ref.npz`, `train/`, `eval/`, `demo.mp4`, `pipeline.log`) and appends one row to `runs/timing_log.csv`.
+**`NO_SE=1` cannot warm-start.** It builds a 154-wide actor input and every existing checkpoint is 160 wide, so `--resume_path` would fail on a shape mismatch; the script refuses the combination. Train one `NO_SE=1` checkpoint from scratch first (e.g. dance, 3000 iterations) and warm-start later NO_SE runs from that.
+
+A missing checkpoint path also stops the script: `train.py` would otherwise silently train from scratch.
+
+Every run lands in `runs/<clip>_<MMDD_HHMM>/` (`lint.json`, `ref.npz`, `train/`, `eval/`, `demo.mp4`, `pipeline.log`) and appends one row to `runs/timing_log.csv` (with a `host` column: timings from different machines are not comparable).
 
 **Evaluator (CPU, Windows/WSL):** the lint and the summariser need only numpy:
 
