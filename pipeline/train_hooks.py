@@ -6,6 +6,8 @@ Reads two environment variables, both optional:
 
   DR=robust | delay,gains,...   domain randomization (see pipeline/dr.py)
   PUSH_MULT=1.5                 scale training push strength (as pypush.sh)
+  RESUME_FULL=1                 on --resume_path also load the critic (auto-resume
+                                of the same run; set by new_clip.sh, not by hand)
 
 With neither set this is exactly `python -m mujoco_playground.rl.rsl_rl.train`.
 Everything is patched in memory; the Playground checkout is never edited.
@@ -43,7 +45,24 @@ def main() -> None:
 
     reset.PushRobotResetter.__init__ = _patched
 
-  # --- 3) Hand over to Playground's trainer with the original flags. ---
+  # --- 3) RESUME_FULL=1 (set by new_clip.sh when it resumes ITS OWN run):
+  #     train.py hard-codes critic=False on --resume_path because a warm start
+  #     means a new motion. Resuming the same run is the same MDP, so keep the
+  #     trained critic too; otherwise every resume costs a value-function
+  #     re-fit (return dip in the first iterations). ---
+  if os.environ.get("RESUME_FULL") == "1":
+    from rsl_rl import runners  # pylint: disable=g-import-not-at-top
+    orig_load = runners.OnPolicyRunner.load
+
+    def _load_full(self, path, load_cfg=None, *a, **k):
+      if load_cfg is not None:
+        load_cfg = {**load_cfg, "critic": True}
+      print(f"[train_hooks] RESUME_FULL: actor+critic+optimizer+iter from {path}", flush=True)
+      return orig_load(self, path, load_cfg, *a, **k)
+
+    runners.OnPolicyRunner.load = _load_full
+
+  # --- 4) Hand over to Playground's trainer with the original flags. ---
   sys.argv = ["train"] + sys.argv[1:]
   runpy.run_module("mujoco_playground.rl.rsl_rl.train", run_name="__main__",
                    alter_sys=True)
