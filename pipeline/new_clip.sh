@@ -34,6 +34,7 @@
 #                clip, e.g. a full song)
 #   SEAMS        seams sidecar of a chained routine (default: <clip>.seams.json
 #                next to the CSV if it exists) -> seam metrics in the report
+#   CSV_FPS      frame rate of the CSV (default: sidecar "fps", else 30)
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -134,8 +135,17 @@ echo "== playground branch=$BRANCH commit=$COMMIT device=$DEVICE robot=$ROBOT en
 # ---------------------------------------------------------------------------
 # 1) Prepare + lint the clip (seconds). Exit code 2 = lint flagged something.
 # ---------------------------------------------------------------------------
+# Frame rate of the CSV: $CSV_FPS, else the "fps" of its seams sidecar (a
+# blend tool may write 60 fps), else the robot config's (30). Without this a
+# non-30 fps routine trained at the wrong speed and its seams were scored at
+# the wrong seconds, silently.
+SEAMS_SIDE="${SEAMS:-${CLIP%.csv}.seams.json}"
+if [[ -z "${CSV_FPS:-}" && -f "$SEAMS_SIDE" ]]; then
+  CSV_FPS="$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1],encoding='utf-8')).get('fps') or '')" "$SEAMS_SIDE")"
+fi
 PREP_ARGS=(--input_csv="$CLIP" --out_dir="$RUN"
            --start_s="${START_S:-0}" --speed="${SPEED:-1.0}")
+[[ -n "${CSV_FPS:-}" ]] && { PREP_ARGS+=(--input_fps="$CSV_FPS"); echo "== CSV frame rate: $CSV_FPS fps"; }
 [[ -n "${END_S:-}" ]] && PREP_ARGS+=(--end_s="$END_S")
 [[ "${FORCE:-0}" == 1 ]] && PREP_ARGS+=(--force)
 ( cd "$MJP_DIR" && "$PY" "$HERE/prep_motion.py" "${PREP_ARGS[@]}" ) || {
@@ -196,6 +206,22 @@ TRAIN_S=$((t1 - t0))
 echo "== train wall time: ${TRAIN_S}s for $ITERS iters"
 stamp "train done"
 
+# Warm start across a policy contract change: an lpf-trained actor saw the
+# FILTERED action as "last action"; dropping/adding lpf changes what that
+# input means. Allowed (a fine-tune can adapt), but say it loudly.
+if [[ -n "$INIT_CKPT" ]]; then
+  ( cd "$HERE" && "$PY" - "$INIT_CKPT" "$DR" <<'PYEOF' ) || true
+import sys, json, dr, export_policy as e
+p = e.find_run_dr_json(sys.argv[1])
+if p:
+  old = dr.contract_of(dr.parse_spec(",".join(json.load(open(p)).get("components", []))))
+  new = dr.contract_of(dr.parse_spec(sys.argv[2]))
+  if old != new:
+    print(f"!! WARNING: init checkpoint was trained with policy contract {','.join(old) or 'none'}"
+          f" ({p}), this run uses {','.join(new) or 'none'}: the last-action input changes meaning")
+PYEOF
+fi
+
 # Low-pass / target clamp are part of the trained policy: every later step
 # (eval, render, export) must apply them, read by benchmark._build_env and
 # export_policy.py. Empty for every other run.
@@ -252,10 +278,19 @@ if [[ "${EXPORT:-0}" == 1 ]]; then
   EXP_ARGS=(--motion="$REF" --checkpoint="$CKPT" --out_dir="$RUN/export")
   [[ "${NO_SE:-0}" == 1 ]] && EXP_ARGS+=(--no_state_estimation)
   [[ -n "${KIT_SPEC:-}" ]] && EXP_ARGS+=(--kit_spec="$KIT_SPEC")
-  ( cd "$MJP_DIR" && "$PY" "$HERE/export_policy.py" "${EXP_ARGS[@]}" ) || \
-    echo "!! export failed; see log"
-  stamp "export done"
-  if [[ -n "${KIT_SPEC:-}" ]]; then
+  # A failed export (parity 4, config mismatch 5, contract slice 6, ...) must
+  # not leave a file that looks deliverable: mark the folder and do NOT build
+  # the kit file from it (safety_check refuses a folder with this marker).
+  EXPORT_RC=0
+  ( cd "$MJP_DIR" && "$PY" "$HERE/export_policy.py" "${EXP_ARGS[@]}" ) || EXPORT_RC=$?
+  if [[ "$EXPORT_RC" != 0 ]]; then
+    mkdir -p "$RUN/export"
+    echo "export_policy.py exit $EXPORT_RC at $(date +%F_%T); see pipeline.log." \
+         "Do NOT ship anything from this folder." > "$RUN/export/EXPORT_FAILED.txt"
+    echo "!! export FAILED (exit $EXPORT_RC); wrote $RUN/export/EXPORT_FAILED.txt, no deliverable"
+  fi
+  stamp "export done (rc=$EXPORT_RC)"
+  if [[ -n "${KIT_SPEC:-}" && "$EXPORT_RC" == 0 ]]; then
     # The kit deliverable: trained net wrapped in the kit's I/O layout (one file).
     DELIV="$RUN/export/$(cd "$REPO" && "$PY" -c "from robots import obs_spec as o; print(o.load_plan('$KIT_SPEC', '$ROBOT').file_name)")"
     { "$TOOLS_PY" "$REPO/tools/onnx_io_adapter.py" --onnx="$RUN/export/policy_train_layout.onnx" \

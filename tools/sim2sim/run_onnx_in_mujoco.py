@@ -66,7 +66,8 @@ def main() -> int:
   p.add_argument("--viewer", action="store_true")
   args = p.parse_args()
 
-  prof = yaml.safe_load(open(args.profile))
+  with open(args.profile, encoding="utf-8") as f:
+    prof = yaml.safe_load(f)
   joints = prof["joints"]
   default = np.array(prof["default_pose"]["joint_pos"])
   scale = np.array(prof["action_scale"])
@@ -103,6 +104,12 @@ def main() -> int:
   mujoco.mj_forward(model, data)
 
   sess = ort.InferenceSession(args.onnx, providers=["CPUExecutionProvider"])
+  meta = sess.get_modelmeta()
+  if (meta.custom_metadata_map.get("bearhuss.obs_layout") == "kit"
+      or "kit I/O adapter from" in (meta.description or "")):
+    # Organizer-layout deliverable: same width can still mean another order.
+    raise SystemExit(f"{args.onnx} takes the KIT's input layout; this script"
+                     " builds ours. Run it on policy_train_layout.onnx.")
   in_name = sess.get_inputs()[0].name
   width = sess.get_inputs()[0].shape[1]
   last = np.zeros(len(joints), dtype=np.float32)

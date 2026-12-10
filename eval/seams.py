@@ -38,7 +38,7 @@ DEFAULT_WINDOW_S = 0.5
 
 def load(path: str) -> tuple[list[float], float]:
   """Reads a seams sidecar -> (seam times in s, window half-width in s)."""
-  with open(path) as f:
+  with open(path, encoding="utf-8") as f:
     d = json.load(f)
   seams = [float(s) for s in d["seams_s"]]
   return seams, float(d.get("window_s", DEFAULT_WINDOW_S))
