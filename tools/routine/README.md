@@ -39,7 +39,7 @@ files plugs into the pipeline:
 
 | file | content |
 |---|---|
-| `<name>.csv` | one row per frame, 30 fps (or say so with `fps`), no header. cols 0-2 pelvis position (m, world, z up), cols 3-6 pelvis quaternion **x, y, z, w**, cols 7.. joint angles (rad) in the order of `robots/g1_29.yaml` (36 columns for G1-29; G1-23 / R1 runs accept the same 29-joint CSV and map by name) |
+| `<name>.csv` | one row per frame, 30 fps (another rate: put `fps` in the sidecar, new_clip.sh passes it to prep_motion; or set `CSV_FPS`), no header. cols 0-2 pelvis position (m, world, z up), cols 3-6 pelvis quaternion **x, y, z, w**, cols 7.. joint angles (rad) in the order of `robots/g1_29.yaml` (36 columns for G1-29; G1-23 / R1 runs accept the same 29-joint CSV and map by name) |
 | `<name>.seams.json` | `{"seams_s": [12.4, 30.1], "window_s": 0.5}`: time (s, from frame 0) of the centre of every join. Optional fields: `fps`, `duration_s`, `segments` (list of `{name, start_s, end_s}`) |
 
 Rules that make a routine trainable and safe:

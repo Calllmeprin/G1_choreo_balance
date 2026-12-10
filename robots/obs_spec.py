@@ -430,14 +430,34 @@ def resolve(spec: dict, robot: robot_config.RobotConfig,
   if (obs_perm < 0).any():
     raise SpecError("internal: some training inputs have no kit source")
 
-  # clip in raw units (our element order), applied by the env
+  # clip in raw units (our element order), applied by the env. The kit gives
+  # its bounds in KIT element order (scalar or one value per element; null =
+  # open side): they must be permuted like the values (joint order, quat
+  # order) before the affine map, or each joint gets another joint's bounds.
   train_clip: dict[str, tuple[list, list]] = {}
   for t in used:
     if t.clip:
+      if len(t.clip) != 2:
+        raise SpecError(f"{t.kit_name}.clip: give [min, max], got {list(t.clip)}")
       mul_o, add_o = aff[t.ours]
-      a = np.asarray(t.clip[0]) * mul_o + add_o
-      b = np.asarray(t.clip[1]) * mul_o + add_o
-      train_clip[t.ours] = (np.minimum(a, b).tolist(), np.maximum(a, b).tolist())
+      bounds = []
+      for side, inf in ((t.clip[0], -np.inf), (t.clip[1], np.inf)):
+        k = _per_elem(side, t.dim, f"{t.kit_name}.clip", inf)
+        o = np.empty(t.dim)
+        for e in range(t.dim):
+          o[our_elem(t, e)] = k[e]
+        with np.errstate(invalid="ignore"):
+          bounds.append(o * mul_o + add_o)
+      a, b = bounds
+      lo, hi = np.fmin(a, b), np.fmax(a, b)   # a negative scale swaps the sides
+      lo = np.where(np.isfinite(lo), lo, -1e30)
+      hi = np.where(np.isfinite(hi), hi, 1e30)
+      train_clip[t.ours] = (lo.tolist(), hi.tolist())
+  if matches is not None and train_clip:
+    notes.append(f"kit clips {sorted(train_clip)}: an existing checkpoint was"
+                 " trained WITHOUT that clip. Export-only still works, but the"
+                 " policy sees clipped values it never saw; retrain if the clip"
+                 " is hit often")
 
   # output: kit joint j <- our joint k2o[j]
   act_perm = k2o.astype(np.int64)

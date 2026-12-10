@@ -116,6 +116,32 @@ def parse_args(argv=None):
   return p.parse_args(argv)
 
 
+def refuse_reason(onnx_path: str, session) -> str | None:
+  """Why this file must not be tested here (None = fine).
+
+  * EXPORT_FAILED.txt next to it: export_policy.py / new_clip.sh found a
+    parity, config or policy-contract error; the files are still there and
+    look normal.
+  * the file is a kit-layout deliverable (tools/onnx_io_adapter.py output):
+    it takes the ORGANIZER's input order/scales, this tool builds OUR layout.
+    Same width does not mean same meaning, so a verdict would be noise. The
+    adapter marks its output (metadata bearhuss.obs_layout=kit; older files
+    only in doc_string), wherever the file was copied to.
+  """
+  d = os.path.dirname(os.path.abspath(onnx_path))
+  if os.path.exists(os.path.join(d, "EXPORT_FAILED.txt")):
+    return (f"{os.path.join(d, 'EXPORT_FAILED.txt')} exists: this export failed"
+            " its own checks. Fix and re-export first.")
+  meta = session.get_modelmeta()
+  if (meta.custom_metadata_map.get("bearhuss.obs_layout") == "kit"
+      or "kit I/O adapter from" in (meta.description or "")):
+    return (f"{onnx_path} is a KIT-layout file (tools/onnx_io_adapter.py"
+            " output); this tool builds our training layout. Test the"
+            " policy_train_layout.onnx of the same export (the adapter already"
+            " proved kit file = adapter + that net).")
+  return None
+
+
 def load_plugin(path: str) -> None:
   """Imports a teammate's check module (it registers itself with @check)."""
   spec = importlib.util.spec_from_file_location(
@@ -138,6 +164,10 @@ def main(argv=None) -> int:
     load_plugin(pl)
   nj = len(prof["joints"])
   session = sim.make_session(args.onnx)
+  why = refuse_reason(args.onnx, session)
+  if why:
+    print(f"FAIL: {why}")
+    return 2
   width = int(session.get_inputs()[0].shape[1])
   # A --kit_spec export: policy_train_layout.onnx takes the OBS_SPEC training
   # layout, the kit deliverable takes the KIT's layout. The kit file must not
