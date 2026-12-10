@@ -60,7 +60,7 @@ walk1 on G1-23, 40 iterations per config, GPU otherwise idle (run by another ses
 - Larger nworld changes the PPO batch (see section 3): faster steps, possibly worse policy.
 - `BF16=1` is being added to `new_clip.sh` as **opt-in, default off** (PR #14).
 
-## 5. Next test (after 06:30 on 11 Dec, GPU free) — decides whether to use BF16=1
+## 5. Next test — decides whether to use BF16=1 (WAITING for Ness's go-ahead; do not start automatically)
 One pair, same clip / seed / iters, only bf16 differs:
 ```bash
 # A: baseline
