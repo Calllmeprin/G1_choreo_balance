@@ -281,10 +281,34 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
         action_lo=lo, action_hi=hi, state_key=key, **params)
     for group in ("policy", "critic"):
       terms = cfg.observation_adapter[group].terms
-      old = terms["actions"]
-      terms["actions"] = flat_scene.Obs(obs_filtered_action, state_key=key
-                                        ).configure(output_shape=old.output_shape)
+      # Default task: "actions". OBS_SPEC actor group (ness-obsspec patch):
+      # "last_action". Exactly one must exist, or the filter would be silent.
+      names = [n for n in LAST_ACTION_TERM_KEYS if n in terms]
+      if len(names) != 1:
+        raise KeyError(f"dr: {group} obs group needs exactly one of"
+                       f" {LAST_ACTION_TERM_KEYS}, has {sorted(terms)}")
+      terms[names[0]] = filtered_action_obs(flat_scene, terms[names[0]], key)
   return cfg
+
+
+# Names of the "last action" observation term: default task / OBS_SPEC group.
+LAST_ACTION_TERM_KEYS = ("actions", "last_action")
+_OBS_MODIFIERS = ("bias", "noise", "scale", "offset", "clip", "history_length",
+                  "dtype", "output_shape")
+
+
+def filtered_action_obs(flat_scene: Any, old: Any, state_key: str) -> Any:
+  """The filtered-action Obs, keeping every modifier of the term it replaces.
+
+  An OBS_SPEC term can carry history_length / clip; dropping them would
+  change the observation width or values versus the kit layout.
+  """
+  new = flat_scene.Obs(obs_filtered_action, state_key=state_key)
+  for k in _OBS_MODIFIERS:
+    v = getattr(old, k, None)
+    if v is not None:
+      setattr(new, k, v)
+  return new
 
 
 # ---------------------------------------------------------------------------
