@@ -34,6 +34,10 @@
 #                clip, e.g. a full song)
 #   SEAMS        seams sidecar of a chained routine (default: <clip>.seams.json
 #                next to the CSV if it exists) -> seam metrics in the report
+#   BF16=1       opt-in: bfloat16 autocast for the PPO update (train.py
+#                --use_bfloat16; sim + rollout stay fp32). Measured 11 Dec on
+#                g23 walk1: +11% steps/s at 4096 envs, +51% with NWORLD=16384.
+#                Policy quality NOT checked yet. No-op without a bf16 GPU.
 #   AUTO_RESUME=1  opt-in: if the trainer dies (CUDA error, OOM kill, NaN...),
 #                restart it from the newest LOADABLE checkpoint of this run,
 #                actor+critic+optimizer+iteration (pipeline/resume.py), up to
@@ -129,7 +133,7 @@ if [[ -z "${RESUME_RUN:-}" ]]; then
     printf 'RESUME_CWD=%q\n' "$PWD"   # relative KIT_SPEC/SEAMS resolve from here
     for v in MJP_DIR PY DEVICE NWORLD SAVE_EVERY SEED NO_SE EXPORT ROBOT FORCE MONITOR \
              MONITOR_EVERY KIT_SPEC TOOLS_PY DR EVAL_DR PUSH_MULT EVAL_MAX_S SEAMS \
-             START_S END_S SPEED AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT \
+             START_S END_S SPEED AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT BF16 \
              MUJOCO_GL PYTHONPATH MUJOCO_PLAYGROUND_LOCAL_DIR CUDA_VISIBLE_DEVICES; do
       [[ -n "${!v+x}" ]] && printf 'export %s=%q\n' "$v" "${!v}"
     done
@@ -246,6 +250,7 @@ train_args() {  # $1 = iterations to run, $2 = --resume_path ("" = scratch)
               --env_overrides="$ENV_OV"
               --overrides="{\"max_iterations\": $1, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
   [[ -n "$2" ]] && TRAIN_ARGS+=(--resume_path="$2")
+  [[ "${BF16:-0}" == 1 ]] && TRAIN_ARGS+=(--use_bfloat16)
   return 0
 }
 
@@ -266,7 +271,10 @@ if [[ "$RESUMING" == 1 && ! -f "$RUN/start_iter" ]]; then
   fi
 fi
 
-stamp "train start ($ITERS iters, $NWORLD envs${RESUME_RUN:+, resume})"
+if [[ "${BF16:-0}" == 1 && "$DEVICE" != cuda* ]]; then
+  echo "== BF16=1 on DEVICE=$DEVICE: train.py only autocasts on a bf16 CUDA GPU -> no effect"
+fi
+stamp "train start ($ITERS iters, $NWORLD envs${BF16:+, bf16=$BF16}${RESUME_RUN:+, resume})"
 TRAIN_S=0; RESUMES=0
 while :; do
   FROM="$INIT_CKPT"; LEFT="$ITERS"; FULL=0
@@ -391,6 +399,6 @@ fi
   "end_s=${END_S:-}" "speed=${SPEED:-1.0}" "iters=$ITERS" "init=${INIT_CKPT:+warm}" \
   "branch=$BRANCH" "commit=$COMMIT" "device=$DEVICE" "nworld=$NWORLD" \
   "train_s=$TRAIN_S" "eval_s=$EVAL_S" "dr=$DR_LABEL" "push_mult=${PUSH_MULT:-}" \
-  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" "resumes=$RESUMES${RESUME_RUN:+ +run}" || echo "!! report failed; see log"
+  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" "bf16=${BF16:-0}" "resumes=$RESUMES${RESUME_RUN:+ +run}" || echo "!! report failed; see log"
 echo done > "$RUN/run_state"
 echo "== done."
