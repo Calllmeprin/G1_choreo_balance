@@ -126,14 +126,38 @@ def equivalence(original: onnx.ModelProto, adapted: onnx.ModelProto,
   s_a = ort.InferenceSession(adapted.SerializeToString(), providers=["CPUExecutionProvider"])
   rng = np.random.default_rng(seed)
   worst = 0.0
-  for _ in range(n):
-    x = rng.normal(size=(1, plan.kit_dim)).astype(np.float32)
+  dyn = not isinstance(plan.onnx_input["shape"][0], int)
+  for i in range(n):
+    # dynamic batch kits: also prove batch > 1 works (the trained net is batch 1 inside)
+    b = 4 if dyn and i % 2 else 1
+    x = rng.normal(size=(b, plan.kit_dim)).astype(np.float32)
     x_tr = plan.apply_obs(x.astype(np.float64)).astype(np.float32)
-    a_tr = s_o.run(None, {original.graph.input[0].name: x_tr})[0]
+    a_tr = np.concatenate([s_o.run(None, {original.graph.input[0].name: x_tr[r:r + 1]})[0]
+                           for r in range(b)])     # the original is fixed batch 1
     want = plan.apply_act(a_tr.astype(np.float64))
     got = s_a.run(None, {plan.onnx_input["name"]: x})[0]
     worst = max(worst, float(np.abs(got - want).max() / max(1.0, np.abs(want).max())))
   return worst
+
+
+def _to_kit_opset(model: onnx.ModelProto, plan: obs_spec.Plan) -> onnx.ModelProto:
+  """Down-convert to the kit's `onnx.opset` if ours is newer (torch exports 18).
+
+  Our graphs are Gemm/Elu/Mul/Add/Sub/Div/Gather: identical semantics back to
+  opset 13, so onnx's version converter is exact here; equivalence() below
+  re-checks the numbers on the converted file anyway.
+  """
+  import yaml  # pylint: disable=g-import-not-at-top
+  with open(plan.spec_path) as f:
+    want = ((yaml.safe_load(f) or {}).get("onnx") or {}).get("opset")
+  have = max((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), default=0)
+  if not want or have <= int(want):
+    return model
+  from onnx import version_converter  # pylint: disable=g-import-not-at-top
+  conv = version_converter.convert_version(model, int(want))
+  onnx.checker.check_model(conv, full_check=True)
+  print(f"[adapter] opset {have} -> {want} (kit onnx.opset)")
+  return conv
 
 
 def adapt_file(onnx_in: str, plan: obs_spec.Plan, onnx_out: str) -> float:
@@ -141,6 +165,7 @@ def adapt_file(onnx_in: str, plan: obs_spec.Plan, onnx_out: str) -> float:
   original = onnx.load(onnx_in)            # pulls in external data if any
   adapted = adapt(onnx.load(onnx_in), plan)
   onnx.checker.check_model(adapted)
+  adapted = _to_kit_opset(adapted, plan)
   err = equivalence(original, adapted, plan)
   os.makedirs(os.path.dirname(os.path.abspath(onnx_out)) or ".", exist_ok=True)
   onnx.save_model(adapted, onnx_out, save_as_external_data=False)

@@ -78,6 +78,17 @@ REPO="$(dirname "$HERE")"
 MJP_DIR="${MJP_DIR:-$HOME/mujoco_playground}"
 PY="${PY:-$MJP_DIR/.venv/bin/python}"
 DEVICE="${DEVICE:-cuda:0}"
+# DEVICE=cpu must not touch the GPU at all: warp/torch still opened a CUDA
+# context in every step (11 Dec: CPU smokes slowed the night queue 0.87 -> 1.12
+# s/iter). Hide the GPU unless the caller chose devices explicitly.
+if [[ "$DEVICE" == cpu && -z "${CUDA_VISIBLE_DEVICES+x}" ]]; then
+  export CUDA_VISIBLE_DEVICES= JAX_PLATFORMS=cpu
+  # NVIDIA's EGL also opens a GPU context for the demo render: use mesa's.
+  MESA_EGL=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+  if [[ -f "$MESA_EGL" && -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ]]; then
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_EGL"
+  fi
+fi
 NWORLD="${NWORLD:-4096}"
 SAVE_EVERY="${SAVE_EVERY:-100}"
 SEED="${SEED:-0}"
@@ -144,6 +155,12 @@ if [[ -n "${KIT_SPEC:-}" ]]; then
   export OBS_SPEC="$RUN/obs_spec_train.json"
 elif [[ -n "${OBS_SPEC:-}" ]]; then
   echo "!! OBS_SPEC is set without KIT_SPEC; unset it or set KIT_SPEC"; exit 1
+fi
+# Warm start across input layouts: a width change fails at load, but two
+# layouts of the SAME width load silently and train on the wrong meaning
+# (rehearsal 11 Dec: runbook job 2 warm-started a kit run without KIT_SPEC).
+if [[ -n "$INIT_CKPT" ]]; then
+  ( cd "$REPO" && "$PY" robots/obs_spec.py warmcheck "$INIT_CKPT" "${OBS_SPEC:-}" "$ROBOT" ) || exit 1
 fi
 stamp "start robot=$ROBOT kit=${KIT_SPEC:-none}"
 

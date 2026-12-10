@@ -1,0 +1,155 @@
+# REHEARSAL kit D (fake, 11 Dec) = fake starter kit V1 (tools/rehearsal/fake_kit): split command (ref_joint_pos + ref_joint_vel), Unitree-like default pose, uniform action scale 0.25, scales. Expected: EXPORT ONLY.
+robot: FAKE V1 Unitree G1 23-DoF (rehearsal 11 Dec)
+our_robot: g1_23
+num_joints: 23
+joint_order:
+- left_hip_pitch_joint
+- left_hip_roll_joint
+- left_hip_yaw_joint
+- left_knee_joint
+- left_ankle_pitch_joint
+- left_ankle_roll_joint
+- right_hip_pitch_joint
+- right_hip_roll_joint
+- right_hip_yaw_joint
+- right_knee_joint
+- right_ankle_pitch_joint
+- right_ankle_roll_joint
+- waist_yaw_joint
+- left_shoulder_pitch_joint
+- left_shoulder_roll_joint
+- left_shoulder_yaw_joint
+- left_elbow_joint
+- left_wrist_roll_joint
+- right_shoulder_pitch_joint
+- right_shoulder_roll_joint
+- right_shoulder_yaw_joint
+- right_elbow_joint
+- right_wrist_roll_joint
+control_hz: 50
+default_joint_pos:
+- -0.1
+- 0.0
+- 0.0
+- 0.3
+- -0.2
+- 0.0
+- -0.1
+- 0.0
+- 0.0
+- 0.3
+- -0.2
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.3
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.3
+- 0.0
+kp:
+- 40.18
+- 99.1
+- 40.18
+- 99.1
+- 28.5
+- 28.5
+- 40.18
+- 99.1
+- 40.18
+- 99.1
+- 28.5
+- 28.5
+- 40.18
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+- 14.25
+kd:
+- 2.56
+- 6.31
+- 2.56
+- 6.31
+- 1.81
+- 1.81
+- 2.56
+- 6.31
+- 2.56
+- 6.31
+- 1.81
+- 1.81
+- 2.56
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+- 0.91
+action:
+  dim: 23
+  type: joint_position_offset
+  scale: 0.25
+history: 0
+history_layout: term_major
+history_order: oldest_first
+observations:
+- name: ref_joint_pos
+  ours: ref_joint_pos
+  dim: 23
+- name: ref_joint_vel
+  ours: ref_joint_vel
+  dim: 23
+- name: ref_anchor_pos_b
+  ours: motion_anchor_pos_b
+  dim: 3
+- name: ref_anchor_ori_b
+  ours: motion_anchor_ori_b
+  dim: 6
+- name: base_lin_vel
+  ours: base_lin_vel
+  dim: 3
+  scale: 2.0
+- name: base_ang_vel
+  ours: base_ang_vel
+  dim: 3
+  scale: 0.25
+- name: joint_pos
+  ours: joint_pos_rel
+  dim: 23
+- name: joint_vel
+  ours: joint_vel
+  dim: 23
+  scale: 0.05
+- name: last_action
+  ours: last_action
+  dim: 23
+onnx:
+  file_name: policy.onnx
+  opset: null
+  max_latency_ms: 5
+  inputs:
+  - name: obs
+    dtype: float32
+    shape:
+    - 1
+    - 130
+  outputs:
+  - name: actions
+    dtype: float32
+    shape:
+    - 1
+    - 23

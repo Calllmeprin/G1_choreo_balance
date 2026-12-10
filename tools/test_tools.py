@@ -87,8 +87,20 @@ def test_reordered_joints(g1, kit):
   kit = copy.deepcopy(kit)
   kit["joint_order"][0], kit["joint_order"][1] = kit["joint_order"][1], kit["joint_order"][0]
   kit.pop("default_joint_pos")
-  m = _msgs(check_interface.check(g1, kit))
-  assert "different order" in m
+  rep = check_interface.check(g1, kit)
+  # A pure joint reorder compiles in robots/obs_spec.py -> the adapter handles
+  # it: reported as ADAPTER, not as a MISMATCH to fix by hand.
+  assert any(i["status"] == "ADAPTER" and "different order" in i["msg"] for i in rep.items)
+  assert "different order" not in _msgs(rep)
+
+
+def test_rounded_gains_are_not_mismatches(g1, kit):
+  kit = copy.deepcopy(kit)
+  kit["kp"] = [round(v, 1) for v in g1.kp]          # kits publish rounded gains
+  kit["kd"] = [round(v, 2) for v in g1.kd]
+  assert "kp differs" not in _msgs(check_interface.check(g1, kit))
+  kit["kp"] = [v * 1.1 for v in g1.kp]               # 10 % off is still reported
+  assert "kp differs" in _msgs(check_interface.check(g1, kit))
 
 
 def test_obs_width_hint_points_to_no_se(g1, kit):
