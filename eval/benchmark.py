@@ -106,6 +106,20 @@ _NO_SE = flags.DEFINE_bool(
     "Build the env with has_state_estimation=False (154-dim actor obs), for"
     " policies trained with NO_SE=1.",
 )
+_DR = flags.DEFINE_string(
+    "dr",
+    "",
+    "Evaluate under domain randomization (pipeline/dr.py): 'robust' or a comma"
+    " list of delay,gains,mass,friction,obsnoise. Default: none (old behaviour)."
+    " Model terms are sampled per world from --seed, so checkpoints compared in"
+    " one call see the same randomized robots.",
+)
+_SEAMS = flags.DEFINE_string(
+    "seams",
+    None,
+    "Seams sidecar JSON (eval/seams.py) on the robot timeline. Adds seam"
+    " metrics to results.csv and writes seams.csv.",
+)
 _OUT_DIR = flags.DEFINE_string("out_dir", "results", "Where CSV/JSON/PNGs go.")
 _REPLOT_FROM = flags.DEFINE_string(
     "replot_from",
@@ -154,6 +168,10 @@ class RolloutResult:
   fail_step: np.ndarray  # (nworld,) int: first termination step, -1 if none
   action_rate: np.ndarray  # (nworld,) mean squared action diff, nan if no data
   metrics: dict[str, float]  # survivor-mean episode metrics (nan if no survivor)
+  # Per-step (T, nworld) arrays, NaN where the world is no longer alive.
+  # Only filled when rollout() gets a `tap` (seam metrics); None otherwise.
+  step_err: np.ndarray | None = None
+  step_arate: np.ndarray | None = None
 
 
 def rollout(
@@ -162,8 +180,13 @@ def rollout(
     max_steps: int,
     nworld: int,
     metric_keys: list[str],
+    tap: Any = None,
 ) -> RolloutResult:
   """Runs one fixed-length evaluation and does the survival bookkeeping.
+
+  `tap` (optional): an object whose `.last` holds the per-world body error of
+  the step just taken (set by a metric hook, see _StepTap). When given, the
+  per-step error and action-rate arrays are kept for the seam metrics.
 
   `env` is the RSL-RL VecEnv wrapper: `step()` auto-resets worlds that end, so
   a world that terminates early is simply marked as failed (first failure only)
@@ -178,6 +201,8 @@ def rollout(
   rate_n = np.zeros(nworld)
   prev = None
   metrics = {k: float("nan") for k in metric_keys}
+  step_err = np.full((max_steps, nworld), np.nan) if tap is not None else None
+  step_arate = np.full((max_steps, nworld), np.nan) if tap is not None else None
   ctx = torch.no_grad() if torch is not None else contextlib.nullcontext()
 
   for step in range(max_steps):
@@ -188,6 +213,8 @@ def rollout(
       diff = np.sum((a - prev) ** 2, axis=-1)
       rate_sum += np.where(alive, diff, 0.0)
       rate_n += alive
+      if step_arate is not None:
+        step_arate[step] = np.where(alive, diff, np.nan)
     prev = a
 
     with ctx:
@@ -201,6 +228,9 @@ def rollout(
     failed_now = done & ~timed_out & alive
     fail_step[failed_now] = step
     alive &= ~failed_now
+    if step_err is not None and getattr(tap, "last", None) is not None:
+      # Error of the step just simulated; the failing step itself is excluded.
+      step_err[step] = np.where(alive, _np(tap.last).astype(np.float64), np.nan)
 
     if step == max_steps - 1 and (done & timed_out & alive).any():
       log = extras.get("log", {})
@@ -211,7 +241,8 @@ def rollout(
 
   with np.errstate(invalid="ignore", divide="ignore"):
     action_rate = np.where(rate_n > 0, rate_sum / np.maximum(rate_n, 1), np.nan)
-  return RolloutResult(nworld, alive.copy(), fail_step, action_rate, metrics)
+  return RolloutResult(nworld, alive.copy(), fail_step, action_rate, metrics,
+                       step_err, step_arate)
 
 
 def combine_results(results: list[RolloutResult]) -> RolloutResult:
@@ -233,7 +264,12 @@ def combine_results(results: list[RolloutResult]) -> RolloutResult:
         num += v * w
         den += w
     metrics[key] = num / den if den else float("nan")
-  return RolloutResult(len(survived), survived, fail_step, action_rate, metrics)
+  step_err = step_arate = None
+  if all(r.step_err is not None for r in results):
+    step_err = np.concatenate([r.step_err for r in results], axis=1)
+    step_arate = np.concatenate([r.step_arate for r in results], axis=1)
+  return RolloutResult(len(survived), survived, fail_step, action_rate, metrics,
+                       step_err, step_arate)
 
 
 def summarize(
@@ -344,6 +380,39 @@ def _parse_checkpoints(items: list[str]) -> list[tuple[str, str]]:
   return out
 
 
+class _StepTap:
+  """Keeps the latest per-world value of a metric function.
+
+  The env evaluates every metric once per control step; wrapping the body
+  error metric lets the rollout read the per-step value (the env itself only
+  reports episode means).
+  """
+
+  def __init__(self):
+    self.last = None
+
+  def hook(self, fn: Callable[..., Any]) -> Callable[..., Any]:
+    def _f(features, **kw):
+      v = fn(features, **kw)
+      self.last = v.detach()
+      return v
+    return _f
+
+
+def _dr_module() -> Any:
+  """pipeline/dr.py (imported lazily: pipeline/ is not a package)."""
+  pdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pipeline")
+  if pdir not in _sys.path:
+    _sys.path.insert(0, pdir)
+  import dr  # pylint: disable=g-import-not-at-top
+  return dr
+
+
+def _seams_module() -> Any:
+  import seams  # eval/seams.py, same folder  # pylint: disable=g-import-not-at-top
+  return seams
+
+
 def _build_env(
     entry: Any,
     nworld: int,
@@ -352,8 +421,15 @@ def _build_env(
     motion: str,
     episode_secs: float,
     push_scale: float,
+    *,
+    dr_components: tuple[str, ...] = (),
+    tap: Any = None,
 ) -> Any:
-  """Builds the tracking env (play mode) and injects scaled pushes + metrics."""
+  """Builds the tracking env (play mode) and injects scaled pushes + metrics.
+
+  dr_components: pipeline/dr.py components applied on top (default none).
+  tap: a _StepTap that receives the per-step body error (seam metrics).
+  """
   from mujoco_playground.tasks.whole_body.tracking import mdp  # pylint: disable=g-import-not-at-top
   from mujoco_playground.tasks.whole_body.tracking import reset as wb_reset  # pylint: disable=g-import-not-at-top
   from mujoco_playground.tasks.whole_body.tracking import task as wb_task  # pylint: disable=g-import-not-at-top
@@ -377,6 +453,13 @@ def _build_env(
     cfg.task_layer.metrics[name] = flat_scene.Metric(
         getattr(mdp, fn_name), reduce="mean"
     )
+
+  if tap is not None:
+    cfg.task_layer.metrics["bench/_tap_body_pos"] = flat_scene.Metric(
+        tap.hook(mdp.metric_error_body_pos), reduce="mean"
+    )
+  if dr_components:
+    _dr_module().apply(cfg, dr_components)
 
   if push_scale > 0:
     scaled = {
@@ -598,6 +681,12 @@ def main(argv: list[str]) -> None:
   agent_cfg = entry.runner_cfg
   agent_cfg.nworld = nworld
   metric_keys = list(_BENCH_METRICS)
+  dr_comps = _dr_module().parse_spec(_DR.value)
+  dr_label = _dr_module().label(dr_comps)
+  seam_times, seam_win = ([], 0.0)
+  if _SEAMS.value:
+    seam_times, seam_win = _seams_module().load(os.path.expanduser(_SEAMS.value))
+  seam_rows: list[dict[str, Any]] = []
 
   rows: list[dict[str, Any]] = []
   ep_rows: list[dict[str, Any]] = []
@@ -605,8 +694,10 @@ def main(argv: list[str]) -> None:
   for scale in scales:
     logging.info("=== push scale %.2f: building env (impl=%s)", scale, impl)
     torch.manual_seed(_SEED.value)
+    tap = _StepTap() if _SEAMS.value else None
     env = _build_env(
-        entry, nworld, device_str, impl, motion, _EPISODE_SECS.value, scale
+        entry, nworld, device_str, impl, motion, _EPISODE_SECS.value, scale,
+        dr_components=dr_comps, tap=tap,
     )
     vec = vecenv_wrapper.RslRlVecEnvWrapper(
         env,
@@ -627,7 +718,8 @@ def main(argv: list[str]) -> None:
         seed = _SEED.value + rep
         torch.manual_seed(seed)  # same push sequence for every checkpoint.
         vec.seed(seed)
-        results.append(rollout(vec, policy, max_steps, nworld, metric_keys))
+        results.append(
+            rollout(vec, policy, max_steps, nworld, metric_keys, tap=tap))
       ep_rows.extend(episode_rows(label, scale, results, metric_keys))
       res = combine_results(results)
       row = {
@@ -637,8 +729,16 @@ def main(argv: list[str]) -> None:
           "push_scale": scale,
           "seed": _SEED.value,
           "impl": impl,
+          "dr": dr_label,
       }
       row.update(summarize(res, control_dt, max_steps))
+      if tap is not None and res.step_err is not None:
+        seam_sum, per_seam = _seams_module().seam_metrics(
+            res.step_err, res.step_arate, res.fail_step, control_dt,
+            seam_times, seam_win)
+        row.update(seam_sum)
+        for p in per_seam:
+          seam_rows.append({"label": label, "push_scale": scale, **p})
       rows.append(row)
       logging.info(
           "[%s] scale=%.2f survival=%.2f body_err=%.4f action_rate=%.3f (%.0fs)",
@@ -652,6 +752,8 @@ def main(argv: list[str]) -> None:
     vec.close()
     # Save after every scale so a crash does not lose finished settings.
     _write_csv(os.path.join(_OUT_DIR.value, "results.csv"), rows)
+    if seam_rows:
+      _write_csv(os.path.join(_OUT_DIR.value, "seams.csv"), seam_rows)
     if ep_rows:
       _write_csv(os.path.join(_OUT_DIR.value, "episodes.csv"), ep_rows)
       if len(ckpts) > 1:
@@ -675,6 +777,8 @@ def main(argv: list[str]) -> None:
                 "seed": _SEED.value,
                 "device": str(device_str),
                 "impl": impl,
+                "dr": _dr_module().describe(dr_comps),
+                "seams": _SEAMS.value,
             },
             "wall_time_s": time.time() - t0,
         },

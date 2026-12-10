@@ -17,6 +17,16 @@
 #   EXPORT=1     also export TorchScript/ONNX + deploy_spec.json
 #   ROBOT        robots/<name>.yaml to use            (default g1_29)
 #   FORCE=1      train even if the clip lint flags something
+#   DR=robust    opt-in domain randomization (pipeline/dr.py): latency, kp/kd,
+#                mass, joint friction, obs noise; or a comma list of parts.
+#                Off by default -> old runs stay reproducible.
+#   EVAL_DR      second quick eval under DR (push 0/1x): default = $DR when DR
+#                is set; EVAL_DR=robust also for a nominal run (A/B); 0 = skip
+#   PUSH_MULT    training push multiplier (as variants/pypush.sh), opt-in
+#   EVAL_MAX_S   cap of the eval/render episode in s (default 20; 0 = whole
+#                clip, e.g. a full song)
+#   SEAMS        seams sidecar of a chained routine (default: <clip>.seams.json
+#                next to the CSV if it exists) -> seam metrics in the report
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -86,8 +96,30 @@ PREP_ARGS=(--input_csv="$CLIP" --out_dir="$RUN"
   exit 2
 }
 REF="$RUN/ref.npz"
-# Eval/render episode = clip length minus a small margin, capped at 20 s.
-EP_SECS="$("$PY" -c "import json;d=json.load(open('$RUN/lint.json'))['duration_s'];print(max(1.0,min(20.0,round(d-0.5,1))))")"
+# Eval/render episode = clip length minus a small margin, capped at
+# EVAL_MAX_S (default 20 s; 0 = no cap, for full-song tests).
+EVAL_MAX_S="${EVAL_MAX_S:-20}"
+EP_SECS="$("$PY" -c "import json;d=json.load(open('$RUN/lint.json'))['duration_s'];c=float('$EVAL_MAX_S') or 1e9;print(max(1.0,min(c,round(d-0.5,1))))")"
+
+# Seams of a chained routine, mapped onto the robot timeline (slice + SPEED).
+SEAMS="${SEAMS:-${CLIP%.csv}.seams.json}"
+SEAM_ARGS=()
+if [[ -f "$SEAMS" ]]; then
+  "$PY" "$REPO/eval/seams.py" shift "$SEAMS" "$RUN/seams.json" \
+      --start_s="${START_S:-0}" --speed="${SPEED:-1.0}" ${END_S:+--end_s="$END_S"}
+  SEAM_ARGS=(--seams="$RUN/seams.json")
+fi
+
+# Domain randomization (opt-in). Validate the spec BEFORE any GPU time and
+# keep a record of exactly what was randomized next to the checkpoint.
+DR="${DR:-}"
+DR_LABEL="$(cd "$HERE" && "$PY" -c "import dr,json,sys; c=dr.parse_spec('$DR'); json.dump(dr.describe(c), open('$RUN/dr.json','w'), indent=2); print(dr.label(c))")"
+# pypush.sh's push x1.5 only applies to `-m train`; the DR launcher needs it
+# explicitly, so keep pypush's default when it is the python in use.
+if [[ "$DR_LABEL" != none && "$PY" == *pypush.sh && -z "${PUSH_MULT:-}" ]]; then
+  export PUSH_MULT=1.5
+fi
+echo "== DR=$DR_LABEL PUSH_MULT=${PUSH_MULT:-} eval_episode=${EP_SECS}s seams=${SEAM_ARGS[*]:-none}"
 
 # ---------------------------------------------------------------------------
 # 2) Train (warm start if INIT_CKPT is given). Timed: this is THE number.
@@ -104,8 +136,13 @@ TRAIN_ARGS=(--env="$ENV_ID" --device="$DEVICE" --seed="$SEED"
             --overrides="{\"max_iterations\": $ITERS, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
 [[ -n "$INIT_CKPT" ]] && TRAIN_ARGS+=(--resume_path="$INIT_CKPT")
 
+# Plain Playground trainer unless DR/PUSH_MULT ask for our in-memory hooks.
+TRAIN_LAUNCH=(-m mujoco_playground.rl.rsl_rl.train)
+if [[ "$DR_LABEL" != none || -n "${PUSH_MULT:-}" ]]; then
+  TRAIN_LAUNCH=("$HERE/train_hooks.py")
+fi
 t0=$(date +%s)
-( cd "$MJP_DIR" && "$PY" -m mujoco_playground.rl.rsl_rl.train "${TRAIN_ARGS[@]}" )
+( cd "$MJP_DIR" && DR="$DR" "$PY" "${TRAIN_LAUNCH[@]}" "${TRAIN_ARGS[@]}" )
 t1=$(date +%s)
 TRAIN_S=$((t1 - t0))
 echo "== train wall time: ${TRAIN_S}s for $ITERS iters"
@@ -129,7 +166,17 @@ fi
 t2=$(date +%s)
 ( cd "$MJP_DIR" && "$PY" "$REPO/eval/benchmark.py" --motion="$REF" \
     --checkpoints="quick=$CKPT" --push_scales=0,1,2 \
-    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} --out_dir="$RUN/eval" )
+    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} "${SEAM_ARGS[@]}" \
+    --out_dir="$RUN/eval" )
+# Second quick eval under the training DR: the sim-to-real margin. Pushes 0/1x
+# only, to keep it short. A failure here must not kill the run.
+EVAL_DR="${EVAL_DR:-$DR}"
+if [[ -n "$EVAL_DR" && "$EVAL_DR" != 0 && "$EVAL_DR" != none ]]; then
+  ( cd "$MJP_DIR" && "$PY" "$REPO/eval/benchmark.py" --motion="$REF" \
+      --checkpoints="quick=$CKPT" --push_scales=0,1 --dr="$EVAL_DR" \
+      --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} \
+      --out_dir="$RUN/eval_dr" ) || echo "!! DR eval failed; continuing"
+fi
 EVAL_S=$(( $(date +%s) - t2 ))
 
 # ---------------------------------------------------------------------------
@@ -152,12 +199,15 @@ if [[ "${EXPORT:-0}" == 1 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 6) One row in the shared timing log: the data for the day-of decisions
-#    "how many iterations can we afford" and "scratch or warm start".
+# 6) Auto report: <run>/report.md, one row in runs/timing_log.csv (the data
+#    for "how many iterations can we afford" / "scratch or warm start"; new
+#    columns are appended at the end, old rows stay valid) and one row in
+#    runs/report_log.md.
 # ---------------------------------------------------------------------------
-SUMMARY="$("$PY" "$HERE/summarize_run.py" "$RUN/eval/results.csv")"
-TLOG="$REPO/runs/timing_log.csv"
-[[ -f "$TLOG" ]] || echo "when,host,clip,start_s,end_s,speed,iters,init,branch,commit,device,nworld,train_s,eval_s,$("$PY" "$HERE/summarize_run.py" --header)" > "$TLOG"
-echo "$(date +%F_%T),$(hostname),$NAME,${START_S:-0},${END_S:-},${SPEED:-1.0},$ITERS,${INIT_CKPT:+warm},$BRANCH,$COMMIT,$DEVICE,$NWORLD,$TRAIN_S,$EVAL_S,$SUMMARY" >> "$TLOG"
-echo "== done. timing row appended to $TLOG"
-echo "== $SUMMARY"
+"$PY" "$HERE/run_report.py" --run="$RUN" --meta \
+  "when=$(date +%F_%T)" "host=$(hostname)" "clip=$NAME" "start_s=${START_S:-0}" \
+  "end_s=${END_S:-}" "speed=${SPEED:-1.0}" "iters=$ITERS" "init=${INIT_CKPT:+warm}" \
+  "branch=$BRANCH" "commit=$COMMIT" "device=$DEVICE" "nworld=$NWORLD" \
+  "train_s=$TRAIN_S" "eval_s=$EVAL_S" "dr=$DR_LABEL" "push_mult=${PUSH_MULT:-}" \
+  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" || echo "!! report failed; see log"
+echo "== done."
