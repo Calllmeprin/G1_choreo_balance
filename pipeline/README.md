@@ -97,7 +97,7 @@ Every run also keeps `dr.json` (exactly what was randomized) and, for routines, 
 This was written without a working simulator (the stack could not be installed where it was written). The pure-numpy parts are unit-tested; the rest is checked against the source of the pinned commit, not run.
 
 1. `pipeline/new_clip.sh walk1_subject1.csv 50` end to end: does each stage start?
-2. `prep_motion.py --lint_only` on the full `dance1_subject1.csv`: it **should** flag something near 31 s (the segment that broke the 100 s dance). If it does not, the thresholds are wrong.
+2. `prep_motion.py --lint_only` on the full `dance1_subject1.csv`: it will **not** flag the ~31 s segment, and that is correct. Measured on that clip: pelvis tilt peaks at 36° (21 s) in frames 0–800 and 43° (31.5 s) in frames 880–980, pelvis height and joint speed are the same (z_min 0.61 m, ≤ 12.8 rad/s). A 43° bow is a normal dance pose, so no threshold between 36° and 43° would be robust. The lint catches data glitches only; it cannot predict which segments are hard to track. `lint.json` now has `worst_at_s` (when each peak happens) so you can compare the peaks with where training episodes actually fail.
 3. `render_rollout.py` on the existing walk `w1` checkpoint: robot and reference should move in sync.
 4. `export_policy.py` on the same checkpoint: obs width 160, parity < 1e-4.
 
