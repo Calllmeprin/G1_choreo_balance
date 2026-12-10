@@ -91,6 +91,12 @@ _IMPL = flags.DEFINE_string(
     "Simulator backend: `cpp` (CPU) or `warp` (GPU). Default: cpp on cpu, warp"
     " otherwise. NOTE the repo's registry defaults to warp even on CPU.",
 )
+_NO_SE = flags.DEFINE_bool(
+    "no_state_estimation",
+    False,
+    "Build the env with has_state_estimation=False (154-dim actor obs), for"
+    " policies trained with NO_SE=1.",
+)
 _OUT_DIR = flags.DEFINE_string("out_dir", "results", "Where CSV/JSON/PNGs go.")
 _REPLOT_FROM = flags.DEFINE_string(
     "replot_from",
@@ -344,11 +350,13 @@ def _build_env(
   from mujoco_playground.tasks.whole_body.tracking import task as wb_task  # pylint: disable=g-import-not-at-top
   from reaf.simulation.torch import flat_scene  # pylint: disable=g-import-not-at-top
 
+  extra = {"has_state_estimation": False} if _NO_SE.value else {}
   cfg = entry.env_cfg_fn(
       trajectory_path=motion,
       episode_length_secs=episode_secs,
       play=True,  # no obs noise, no pushes, no RSI -> start at frame 0.
       enable_ghost=False,
+      **extra,
   )
   cfg.sim.nworld = nworld
   cfg.sim.xpu_device = device_str

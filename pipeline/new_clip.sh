@@ -98,6 +98,7 @@ echo "== checkpoint: $CKPT"
 # 3) Quick eval: small n, pushes 0/1/2x. A go/no-go signal, NOT the n=480
 #    benchmark. GPU: 16 worlds x 4 = 64 episodes; CPU: 1 world x 5 = 5.
 # ---------------------------------------------------------------------------
+NO_SE_BENCH=""; [[ "${NO_SE:-0}" == 1 ]] && NO_SE_BENCH="--no_state_estimation"
 if [[ "$DEVICE" == cuda* ]]; then
   EVAL_HW=(--impl=warp --device="$DEVICE" --nworld=16 --repeats=4)
 else
@@ -106,7 +107,7 @@ fi
 t2=$(date +%s)
 ( cd "$MJP_DIR" && "$PY" "$REPO/eval/benchmark.py" --motion="$REF" \
     --checkpoints="quick=$CKPT" --push_scales=0,1,2 \
-    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" --out_dir="$RUN/eval" )
+    --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} --out_dir="$RUN/eval" )
 EVAL_S=$(( $(date +%s) - t2 ))
 
 # ---------------------------------------------------------------------------
