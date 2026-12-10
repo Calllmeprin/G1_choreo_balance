@@ -187,12 +187,14 @@ if [[ -z "${CSV_FPS:-}" && -f "$SEAMS_SIDE" ]]; then
 fi
 SRC_CLIP="$CLIP"   # seams sidecar is looked up next to the ORIGINAL csv
 # CLEAN runs on the clip as the target robot sees it (after RETARGET).
+# It must also know the CSV rate (smooth/speed/slide are per second).
+CLEAN_FPS=(); [[ -n "${CSV_FPS:-}" ]] && CLEAN_FPS=(--fps="$CSV_FPS")
 if [[ -n "${CLEAN:-}" ]]; then
   if [[ "$CLEAN" == report ]]; then
-    "$PY" "$REPO/tools/motion_clean/clean_motion.py" --robot="$ROBOT" --csv="$PREP_CSV" \
+    "$PY" "$REPO/tools/motion_clean/clean_motion.py" --robot="$ROBOT" --csv="$PREP_CSV" "${CLEAN_FPS[@]}" \
         --report="$RUN/clean.json" || echo "!! clean report: flags left (see $RUN/clean.json)"
   else
-    "$PY" "$REPO/tools/motion_clean/clean_motion.py" --robot="$ROBOT" --csv="$PREP_CSV" \
+    "$PY" "$REPO/tools/motion_clean/clean_motion.py" --robot="$ROBOT" --csv="$PREP_CSV" "${CLEAN_FPS[@]}" \
         --fix="$CLEAN" --out="$RUN/clean.csv" --report="$RUN/clean.json" \
       || echo "!! clean: hard flags left after fixes (see $RUN/clean.json); lint decides"
     [[ -f "$RUN/clean.csv" ]] && PREP_CSV="$RUN/clean.csv"
