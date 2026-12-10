@@ -12,7 +12,8 @@
 #   NWORLD       training envs                        (default 4096)
 #   SAVE_EVERY   checkpoint interval                  (default 100)
 #   SEED         training seed                        (default 0)
-#   NO_SE=1      train without state estimation (real-robot-friendly obs)
+#   NO_SE=1      train without state estimation (154 obs). Scratch only: it cannot
+#                warm-start from the existing 160-obs checkpoints.
 #   EXPORT=1     also export TorchScript/ONNX + deploy_spec.json
 #   FORCE=1      train even if the clip lint flags something
 #
@@ -28,6 +29,20 @@ CLIP="$(realpath "$1")"
 ITERS="${2:-500}"
 INIT_CKPT="${3:-}"
 [[ -n "$INIT_CKPT" ]] && INIT_CKPT="$(realpath "$INIT_CKPT")"
+
+# train.py only loads --resume_path if the file exists; otherwise it trains from
+# scratch WITHOUT an error. Fail here so a typo cannot silently become a
+# scratch run that the timing log would still label "warm".
+if [[ -n "$INIT_CKPT" && ! -f "$INIT_CKPT" ]]; then
+  echo "!! checkpoint not found: $INIT_CKPT"; exit 1
+fi
+# NO_SE=1 builds a 154-wide actor input; every checkpoint trained with the
+# default env is 160 wide, so loading it fails on a shape mismatch.
+if [[ -n "$INIT_CKPT" && "${NO_SE:-0}" == 1 ]]; then
+  echo "!! NO_SE=1 cannot warm-start from a 160-obs checkpoint."
+  echo "   Train a NO_SE checkpoint from scratch first, then warm-start from it."
+  exit 1
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
@@ -134,7 +149,7 @@ fi
 # ---------------------------------------------------------------------------
 SUMMARY="$("$PY" "$HERE/summarize_run.py" "$RUN/eval/results.csv")"
 TLOG="$REPO/runs/timing_log.csv"
-[[ -f "$TLOG" ]] || echo "when,clip,start_s,end_s,speed,iters,init,branch,commit,device,nworld,train_s,eval_s,$("$PY" "$HERE/summarize_run.py" --header)" > "$TLOG"
-echo "$(date +%F_%T),$NAME,${START_S:-0},${END_S:-},${SPEED:-1.0},$ITERS,${INIT_CKPT:+warm},$BRANCH,$COMMIT,$DEVICE,$NWORLD,$TRAIN_S,$EVAL_S,$SUMMARY" >> "$TLOG"
+[[ -f "$TLOG" ]] || echo "when,host,clip,start_s,end_s,speed,iters,init,branch,commit,device,nworld,train_s,eval_s,$("$PY" "$HERE/summarize_run.py" --header)" > "$TLOG"
+echo "$(date +%F_%T),$(hostname),$NAME,${START_S:-0},${END_S:-},${SPEED:-1.0},$ITERS,${INIT_CKPT:+warm},$BRANCH,$COMMIT,$DEVICE,$NWORLD,$TRAIN_S,$EVAL_S,$SUMMARY" >> "$TLOG"
 echo "== done. timing row appended to $TLOG"
 echo "== $SUMMARY"
