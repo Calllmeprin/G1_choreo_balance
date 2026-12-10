@@ -1,0 +1,33 @@
+# REHEARSAL kit C (fake, written 2026-12-10). Robot: Unitree R1 (24 joints).
+# Tests the RETRAIN path with legged_gym-style stacking: the WHOLE obs vector
+# is stacked over 3 frames (frame-major, newest first), joint order reversed,
+# IMU quaternion in (x, y, z, w), absolute joint positions (qpos), no
+# state-estimation terms, and the action is an ABSOLUTE joint target.
+robot: Unitree R1 (rehearsal C)
+our_robot: r1
+num_joints: 24
+joint_order: [right_wrist_roll_joint, right_elbow_joint, right_shoulder_yaw_joint,
+  right_shoulder_roll_joint, right_shoulder_pitch_joint, left_wrist_roll_joint,
+  left_elbow_joint, left_shoulder_yaw_joint, left_shoulder_roll_joint,
+  left_shoulder_pitch_joint, waist_yaw_joint, waist_roll_joint,
+  right_ankle_roll_joint, right_ankle_pitch_joint, right_knee_joint,
+  right_hip_yaw_joint, right_hip_roll_joint, right_hip_pitch_joint,
+  left_ankle_roll_joint, left_ankle_pitch_joint, left_knee_joint,
+  left_hip_yaw_joint, left_hip_roll_joint, left_hip_pitch_joint]
+control_hz: 50
+action: {dim: 24, type: joint_position_absolute}
+history: 2                      # every term: current + 2 past frames
+history_layout: frame_major
+history_order: newest_first
+observations:
+  - {name: imu_quat, dim: 4, quat_order: xyzw}
+  - {name: gyro, dim: 3}
+  - {name: qpos, dim: 24}
+  - {name: qvel, dim: 24, scale: 0.1}
+  - {name: prev_action, dim: 24}
+  - {name: motion_command, dim: 48}
+  - {name: anchor_ori, dim: 6}
+onnx:
+  file_name: r1_policy.onnx
+  inputs: [{name: input, dtype: float32, shape: [1, 399]}]
+  outputs: [{name: output, dtype: float32, shape: [1, 24]}]
