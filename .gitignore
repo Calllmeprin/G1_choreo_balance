@@ -10,3 +10,6 @@ __pycache__/
 
 results/smoke/
 !results/**/results.csv
+
+# pipeline outputs (checkpoints, videos, timing log)
+runs/
