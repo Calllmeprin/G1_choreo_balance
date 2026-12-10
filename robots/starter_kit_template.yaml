@@ -2,12 +2,18 @@
 # and ONNX spec. Leave anything you cannot find as null: the checker reports
 # it as "NOT GIVEN" instead of guessing.
 #
+#   python robots/obs_spec.py plan  --spec robots/starter_kit_<date>.yaml   # export-only or retrain?
 #   python tools/check_interface.py --spec robots/starter_kit_<date>.yaml [--robot g1_29] [--no_se]
 #   python tools/validate_onnx.py   --onnx policy.onnx --spec robots/starter_kit_<date>.yaml
+#
+# This ONE file drives training (KIT_SPEC=... pipeline/new_clip.sh) and the
+# ONNX I/O adapter. Day-15 steps: docs/day15_obs_runbook.md. Worked examples:
+# robots/kits/rehearsal/*.yaml.
 #
 # Example of a fully filled file: robots/starter_kit_example_g1_29.yaml
 
 robot: null                 # e.g. "Unitree G1 23-DoF" / "Unitree R1"
+our_robot: null             # our robots/<name>.yaml: g1_23 | r1 | r1_26 | g1_29
 num_joints: null            # e.g. 23
 joint_order: null           # list of joint names in the kit's obs/action order
 control_hz: null            # policy rate in the eval env, e.g. 50
@@ -24,11 +30,26 @@ action:
   scale: null               # list, number, or null
 
 # Observation features FIXED by organizers, in the order they are concatenated.
-# name: their name (see OBS_ALIASES in tools/check_interface.py for mapping).
-# normalized_by_kit: true if the kit already normalizes this term.
+# Per term:
+#   name     their name; mapped to ours by robots/obs_spec.py ALIASES
+#   ours     (optional) our term, overrides the alias: command, ref_joint_pos,
+#            ref_joint_vel, motion_anchor_pos_b, motion_anchor_ori_b,
+#            base_lin_vel, base_ang_vel, projected_gravity, base_quat,
+#            joint_pos_rel, joint_pos_abs, joint_vel, last_action, or
+#            `ignore` (the policy does not read this term)
+#   dim      size of ONE frame
+#   scale    kit value = raw value * scale (number or per-element list)
+#   history  past frames stacked (0 = current only); total = dim * (history+1)
+#   clip     [lo, hi] on the kit (scaled) value
+#   quat_order  base_quat only: wxyz (default) | xyzw
+#   normalized_by_kit: true if the kit already normalizes this term
+history: 0                  # default history for terms that do not say
+history_layout: term_major  # term_major (each term's frames together, IsaacLab)
+                            # | frame_major (whole vector per frame, legged_gym)
+history_order: oldest_first # oldest_first | newest_first
 obs_dim: null               # total width if the list is not given
 observations: null
-#  - {name: base_ang_vel, dim: 3}
+#  - {name: base_ang_vel, dim: 3, scale: 0.25, history: 4}
 #  - {name: projected_gravity, dim: 3}
 #  - {name: joint_pos, dim: 23}
 

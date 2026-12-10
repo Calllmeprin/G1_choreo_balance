@@ -1,0 +1,25 @@
+# REHEARSAL kit B (fake, written 2026-12-10). Robot: G1 23-DoF.
+# Tests the RETRAIN path: no base_lin_vel and no anchor position (no state
+# estimator on the real robot), projected gravity added, the reference
+# command split into two terms, 4 past frames (term-major, oldest first,
+# IsaacLab style) on proprioception, clipping, scales.
+robot: Unitree G1 23-DoF (rehearsal B)
+our_robot: g1_23
+num_joints: 23
+control_hz: 50
+action: {dim: 23, type: joint_position_offset}
+history_layout: term_major
+history_order: oldest_first
+observations:
+  - {name: ref_joint_pos, dim: 23}
+  - {name: ref_joint_vel, dim: 23, scale: 0.05}
+  - {name: anchor_ori, dim: 6}
+  - {name: base_ang_vel, dim: 3, scale: 0.25, history: 4, clip: [-100, 100]}
+  - {name: projected_gravity, dim: 3, history: 4}
+  - {name: joint_pos, dim: 23, history: 4}
+  - {name: joint_vel, dim: 23, scale: 0.05, history: 4, clip: [-100, 100]}
+  - {name: last_action, dim: 23, history: 4}
+onnx:
+  file_name: policy.onnx
+  inputs: [{name: obs, dtype: float32, shape: [1, 427]}]
+  outputs: [{name: actions, dtype: float32, shape: [1, 23]}]

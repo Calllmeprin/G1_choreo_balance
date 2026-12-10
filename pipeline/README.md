@@ -80,4 +80,8 @@ Robot facts (joints, default pose, gains, action scale, obs layout, CSV width, c
 ~/mujoco_playground/.venv/bin/python -m pytest robots/ tools/ pipeline/test_pipeline_logic.py eval/test_benchmark_logic.py
 ```
 
+### Organizer-fixed observations (`KIT_SPEC`)
+
+Write the kit's input spec into one YAML (`robots/kits/`, format in `robots/starter_kit_template.yaml`). Then `robots/obs_spec.py plan` says export-only or retrain, `KIT_SPEC=<yaml> EXPORT=1 pipeline/new_clip.sh ...` trains in that layout (needs Playground branch `ness-obsspec`) and writes the kit's single-file ONNX, already validated. Day-of steps and measured times: `docs/day15_obs_runbook.md`; how it works: `robots/kits/README.md`.
+
 See `docs/robot_switch/` for the audit (what is still hard-coded in the Playground), GMR support for G1 23-DoF / R1, and the from-scratch time plan. `.venv-tools` setup: `tools/requirements-tools.txt`.
