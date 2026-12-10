@@ -82,6 +82,90 @@ def deploy_spec(robot: robot_config.RobotConfig, control_dt: float,
   }
 
 
+# ---------------------------------------------------------------------------
+# Policy contract (pipeline/dr.py CONTRACT): low-pass and/or target clamp the
+# policy was trained with, baked into the exported files so a plain
+# "obs -> actions" loop that feeds the output back as last action is exact.
+# ---------------------------------------------------------------------------
+
+
+def contract_params(nj: int) -> dict | None:
+  """alpha / action bounds from $DR_CONTRACT, or None if there is none."""
+  import dr  # pipeline/dr.py  # pylint: disable=g-import-not-at-top
+  comps = dr.parse_spec(os.environ.get("DR_CONTRACT", ""))
+  if not comps:
+    return None
+  alpha = dr.RANGES.lpf_alpha if "lpf" in comps else 1.0
+  lo, hi = dr.action_bounds() if "cliptargets" in comps else ([-1e9] * nj, [1e9] * nj)
+  return {"components": list(comps), "alpha": alpha, "action_lo": lo,
+          "action_hi": hi, "nj": nj}
+
+
+def apply_contract_torch(a, obs, c):
+  """Reference implementation (used for the parity check)."""
+  import torch  # pylint: disable=g-import-not-at-top
+  prev = obs[..., -c["nj"]:]
+  y = c["alpha"] * a + (1.0 - c["alpha"]) * prev
+  lo = torch.as_tensor(c["action_lo"], dtype=y.dtype, device=y.device)
+  hi = torch.as_tensor(c["action_hi"], dtype=y.dtype, device=y.device)
+  return torch.maximum(torch.minimum(y, hi), lo)
+
+
+def bake_contract_jit(path: str, c: dict) -> None:
+  import torch  # pylint: disable=g-import-not-at-top
+
+  class Wrapped(torch.nn.Module):
+
+    def __init__(self, net, alpha: float, lo, hi, nj: int):
+      super().__init__()
+      self.net = net
+      self.alpha = alpha
+      self.nj = nj
+      self.register_buffer("lo", torch.tensor(lo, dtype=torch.float32))
+      self.register_buffer("hi", torch.tensor(hi, dtype=torch.float32))
+
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+      a = self.net(obs)
+      y = self.alpha * a + (1.0 - self.alpha) * obs[..., -self.nj:]
+      return torch.maximum(torch.minimum(y, self.hi), self.lo)
+
+  w = Wrapped(torch.jit.load(path), c["alpha"], c["action_lo"], c["action_hi"], c["nj"])
+  torch.jit.save(torch.jit.script(w), path)
+
+
+def bake_contract_onnx(path: str, c: dict) -> None:
+  """Appends Slice/Mul/Add/Min/Max after the network inside policy.onnx."""
+  import numpy as np  # pylint: disable=g-import-not-at-top
+  import onnx  # pylint: disable=g-import-not-at-top
+  from onnx import helper, numpy_helper  # pylint: disable=g-import-not-at-top
+  m = onnx.load(path)
+  g = m.graph
+  in_name, out_name = g.input[0].name, g.output[0].name
+  raw = out_name + "_net"
+  for node in g.node:  # the network's last node now writes `raw`
+    node.output[:] = [raw if o == out_name else o for o in node.output]
+  f32 = lambda x: np.asarray(x, dtype=np.float32)  # pylint: disable=unnecessary-lambda-assignment
+  g.initializer.extend([
+      numpy_helper.from_array(np.array([-c["nj"]], np.int64), "dr_start"),
+      numpy_helper.from_array(np.array([np.iinfo(np.int64).max], np.int64), "dr_end"),
+      numpy_helper.from_array(np.array([1], np.int64), "dr_axes"),
+      numpy_helper.from_array(f32(c["alpha"]), "dr_alpha"),
+      numpy_helper.from_array(f32(1.0 - c["alpha"]), "dr_beta"),
+      numpy_helper.from_array(f32([c["action_lo"]]), "dr_lo"),
+      numpy_helper.from_array(f32([c["action_hi"]]), "dr_hi"),
+  ])
+  g.node.extend([
+      helper.make_node("Slice", [in_name, "dr_start", "dr_end", "dr_axes"], ["dr_prev"]),
+      helper.make_node("Mul", [raw, "dr_alpha"], ["dr_a"]),
+      helper.make_node("Mul", ["dr_prev", "dr_beta"], ["dr_b"]),
+      helper.make_node("Add", ["dr_a", "dr_b"], ["dr_y"]),
+      helper.make_node("Min", ["dr_y", "dr_hi"], ["dr_yc"]),
+      helper.make_node("Max", ["dr_yc", "dr_lo"], [out_name]),
+  ])
+  onnx.checker.check_model(m)
+  onnx.save_model(m, path, save_as_external_data=False)
+
+
 def main() -> int:
   p = argparse.ArgumentParser(description="Export policy + deploy contract.")
   p.add_argument("--motion", required=True)
@@ -134,6 +218,15 @@ def main() -> int:
             file=sys.stderr)
 
   # --- 2) Parity: exported TorchScript vs training-time policy on real obs. ---
+  contract = contract_params(robot.nj)
+  if contract:
+    bake_contract_jit(os.path.join(args.out_dir, "policy.pt"), contract)
+    if onnx_ok:
+      bake_contract_onnx(os.path.join(args.out_dir, "policy.onnx"), contract)
+    print(f"[export] baked policy contract {contract['components']}"
+          f" (alpha={contract['alpha']}) into policy.pt"
+          f"{' and policy.onnx' if onnx_ok else ''}")
+
   jit = torch.jit.load(os.path.join(args.out_dir, "policy.pt"))
   obs, _ = loaded.vec.reset()
   max_diff = 0.0
@@ -142,7 +235,11 @@ def main() -> int:
       a_ref = loaded.policy(obs)
       flat = obs["policy"].detach().to("cpu", torch.float32)
       a_jit = jit(flat)
-      max_diff = max(max_diff, float((a_ref.cpu() - a_jit).abs().max()))
+      # With a contract the file outputs the filtered/clamped action, which
+      # is what the env applies (and shows as next "last action").
+      want = (apply_contract_torch(a_ref.cpu(), flat, contract) if contract
+              else a_ref.cpu())
+      max_diff = max(max_diff, float((want - a_jit).abs().max()))
       obs, _, _, _ = loaded.vec.step(a_ref)
 
   # --- 3) Contract file. ---
@@ -151,6 +248,13 @@ def main() -> int:
   spec["parity_max_abs_diff"] = max_diff
   spec["onnx_exported"] = onnx_ok
   spec["checkpoint"] = os.path.abspath(args.checkpoint)
+  if contract:
+    spec["policy_contract"] = {
+        **contract,
+        "note": ("Baked into policy.pt/onnx: output = clamp(alpha*net(obs) +"
+                 " (1-alpha)*obs[last_action], lo, hi). Feed the output back"
+                 " as last_action unchanged; apply q = default + scale*action."),
+    }
   with open(os.path.join(args.out_dir, "deploy_spec.json"), "w") as f:
     json.dump(spec, f, indent=2)
 

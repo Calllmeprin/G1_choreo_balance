@@ -35,10 +35,25 @@ The DR spec is a comma list of component names or profile names:
 
   robust    = delay,gains,mass,friction,obsnoise
 
-  cliptargets  (NOT in robust: it changes the deploy contract) clamp the PD
-            target to each joint's hard range during training, so the policy
-            stops aiming ~1 rad past the ankle stops. Deploy must then clamp
-            the same way (the safety gate's `clip_targets` scenario).
+Smoothness (safety gate + Prince's check: ankle/knee targets jump 0.8-1.4
+rad per 20 ms step, ankle roll presses its stop). Meant for a warm-start
+fine-tune of an existing policy:
+
+  smooth    reward weights: action_rate_l2 x5 (-0.1 -> -0.5), joint_limit x3
+            (-10 -> -30). Training-only, nothing changes at deploy.
+  lpf       first-order low-pass on the action, a_f = alpha*a + (1-alpha)*a_f_prev
+            (alpha 0.5 at 50 Hz ~ 5.5 Hz cutoff). The "last action" observation
+            becomes a_f_prev, so the filter is stateless for the policy file:
+            export_policy.py bakes it INTO policy.onnx (out = alpha*net(obs) +
+            (1-alpha)*obs[last_action]); a runtime that feeds the ONNX output
+            back as last action (as every deploy loop does) is then exact.
+  cliptargets  clamp the action so the PD target stays in each joint's hard
+            range (policy stops aiming ~1 rad past the ankle stops). Also baked
+            into the ONNX output, so the deploy contract does not change.
+
+lpf and cliptargets are POLICY CONTRACT components: every eval/render/export of
+such a policy must apply them too. new_clip.sh does this via $DR_CONTRACT.
+Neither is in `robust`.
 
 DR does not change the observation or action layout, so a DR run can
 warm-start from any existing checkpoint of the same robot.
@@ -69,11 +84,16 @@ class Ranges:
   joint_frictionloss_nm: tuple[float, float] = (0.0, 0.2)
   foot_friction: tuple[float, float] = (0.2, 1.25)
   obs_noise_mult: float = 1.5
+  lpf_alpha: float = 0.5
+  action_rate_weight_mult: float = 5.0
+  joint_limit_weight_mult: float = 3.0
 
 
 RANGES = Ranges()
 
-COMPONENTS = ("delay", "gains", "mass", "friction", "obsnoise", "cliptargets")
+COMPONENTS = ("delay", "gains", "mass", "friction", "obsnoise", "smooth",
+              "lpf", "cliptargets")
+CONTRACT = ("lpf", "cliptargets")   # must also be applied at eval/export
 ROBUST = ("delay", "gains", "mass", "friction", "obsnoise")
 PROFILES = {
     "robust": ROBUST,
@@ -136,8 +156,16 @@ def describe(components: tuple[str, ...], r: Ranges = RANGES) -> dict[str, Any]:
     d["foot_friction"] = list(r.foot_friction)
   if "obsnoise" in components:
     d["obs_noise_mult"] = r.obs_noise_mult
+  if "smooth" in components:
+    d["action_rate_weight_mult"] = r.action_rate_weight_mult
+    d["joint_limit_weight_mult"] = r.joint_limit_weight_mult
+  if "lpf" in components:
+    d["lpf_alpha"] = r.lpf_alpha
   if "cliptargets" in components:
     d["clip_targets"] = "joint hard range"
+  contract = [c for c in components if c in CONTRACT]
+  if contract:
+    d["policy_contract"] = contract
   return d
 
 
@@ -234,15 +262,118 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
     for term in cfg.observation_adapter["policy"].terms.values():
       if getattr(term, "noise", None) is not None:
         term.noise = _scaled_noise(term.noise, r.obs_noise_mult)
-  # --- 3d) clamp PD targets to the joint hard range (opt-in, see docstring).
-  if "cliptargets" in components:
-    from mujoco_playground.robots.g1.sim import scene as g1_scene  # pylint: disable=g-import-not-at-top
-    model = g1_scene.g1_robot_spec(None).compile()
-    lo = [float(model.joint(n).range[0]) for n in g1_device.JOINT_NAMES]
-    hi = [float(model.joint(n).range[1]) for n in g1_device.JOINT_NAMES]
-    cfg.task_layer.command_processors["action_scale"].runtime_params["clip"] = (
-        lo, hi)
+  # --- 3d) reward weights for smoother actions (training only).
+  if "smooth" in components:
+    rw = cfg.task_layer.rewards
+    rw["action_rate_l2"].weight *= r.action_rate_weight_mult
+    rw["joint_limit"].weight *= r.joint_limit_weight_mult
+
+  # --- 3e) policy-contract components: low-pass and/or target clamp, done by
+  #     one action processor; the "actions" observation shows its output.
+  if "lpf" in components or "cliptargets" in components:
+    lo, hi = action_bounds() if "cliptargets" in components else (None, None)
+    key = f"dr_actions_{len(_STATE)}"
+    comp = cfg.task_layer.command_processors["action_scale"]
+    params = dict(comp.runtime_params)
+    cfg.task_layer.command_processors["action_scale"] = flat_scene.Component(
+        _filtered_actions_cls(),
+        alpha=r.lpf_alpha if "lpf" in components else 1.0,
+        action_lo=lo, action_hi=hi, state_key=key, **params)
+    for group in ("policy", "critic"):
+      terms = cfg.observation_adapter[group].terms
+      old = terms["actions"]
+      terms["actions"] = flat_scene.Obs(obs_filtered_action, state_key=key
+                                        ).configure(output_shape=old.output_shape)
   return cfg
+
+
+# ---------------------------------------------------------------------------
+# 4) Policy-contract pieces (low-pass + clamp), shared with export_policy.py.
+# ---------------------------------------------------------------------------
+
+_STATE: dict[str, Any] = {}   # state_key -> live FilteredActions instance
+
+
+def action_bounds() -> tuple[list[float], list[float]]:
+  """Per-joint ACTION bounds that keep q_target inside the hard joint range.
+
+  q_target = default + scale * a  ->  a in [(lo - default)/scale, (hi - default)/scale]
+  """
+  from mujoco_playground.robots.g1.sim import device as g1_device  # pylint: disable=g-import-not-at-top
+  from mujoco_playground.robots.g1.sim import scene as g1_scene  # pylint: disable=g-import-not-at-top
+  model = g1_scene.g1_robot_spec(None).compile()
+  lo, hi = [], []
+  for n, d, sc in zip(g1_device.JOINT_NAMES, g1_device.KNEES_BENT_JOINT_POS,
+                      g1_device.ACTION_SCALE_VECTOR):
+    jlo, jhi = (float(x) for x in model.joint(n).range)
+    lo.append((jlo - d) / sc)
+    hi.append((jhi - d) / sc)
+  return lo, hi
+
+
+def contract_of(components: tuple[str, ...]) -> tuple[str, ...]:
+  return tuple(c for c in components if c in CONTRACT)
+
+
+def _filtered_actions_cls():
+  """Defined lazily: the base class lives in the Playground venv only."""
+  from reaf.simulation.torch import processors  # pylint: disable=g-import-not-at-top
+  import torch  # pylint: disable=g-import-not-at-top
+
+  class _FilteredActions(processors.TransformActions):
+    """a_f = clamp(alpha*a + (1-alpha)*a_f_prev, lo, hi); then scale/offset.
+
+    Keeps a_f per world (zeroed on reset, like the raw action history) and
+    publishes it for the "actions" observation via _STATE[state_key].
+    """
+
+    # Explicit signature (no **kw): the reaf builder injects nworld etc. into
+    # any constructor that accepts arbitrary keywords.
+    def __init__(self, name: str = "FilteredActions", *, alpha: float,
+                 state_key: str, output_key: str, input_key: str = "action",
+                 scale=1.0, offset=None, clip=None, action_lo=None,
+                 action_hi=None, xpu_device: str = "cuda:0"):
+      super().__init__(name, input_key=input_key, output_key=output_key,
+                       scale=scale, offset=offset, clip=clip,
+                       xpu_device=xpu_device)
+      self._alpha = float(alpha)
+      self._lo = (torch.as_tensor(action_lo, dtype=torch.float32, device=xpu_device)
+                  if action_lo is not None else None)
+      self._hi = (torch.as_tensor(action_hi, dtype=torch.float32, device=xpu_device)
+                  if action_hi is not None else None)
+      self.state = None   # (nworld, nj) filtered action, lazily allocated
+      _STATE[state_key] = self
+
+    def process_commands(self, consumed_commands):  # pylint: disable=arguments-renamed
+      a = consumed_commands[self._input_key]
+      if self.state is None or self.state.shape != a.shape:
+        self.state = torch.zeros_like(a)
+      y = self._alpha * a + (1.0 - self._alpha) * self.state.to(a.dtype)
+      if self._lo is not None:
+        y = torch.maximum(torch.minimum(y, self._hi.to(y.dtype)), self._lo.to(y.dtype))
+      self.state = y.detach()
+      return super().process_commands({self._input_key: y})
+
+    def reset(self, env_mask=None) -> None:
+      if self.state is None:
+        return
+      if env_mask is None:
+        self.state.zero_()
+      else:
+        m = env_mask.to(self.state.device).view(-1, 1)
+        self.state = torch.where(m, torch.zeros_like(self.state), self.state)
+
+  return _FilteredActions
+
+
+def obs_filtered_action(f: Any, state_key: str) -> Any:
+  """Observation term: the filtered/clamped action applied last step."""
+  import torch  # pylint: disable=g-import-not-at-top
+  st = _STATE[state_key]
+  ref = f["action"]
+  if st.state is None or st.state.shape != ref.shape:
+    return torch.zeros_like(ref)
+  return st.state.to(ref.dtype)
 
 
 def install_build_hook(components: tuple[str, ...]) -> None:

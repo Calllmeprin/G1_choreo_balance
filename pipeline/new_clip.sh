@@ -147,6 +147,13 @@ t1=$(date +%s)
 TRAIN_S=$((t1 - t0))
 echo "== train wall time: ${TRAIN_S}s for $ITERS iters"
 
+# Low-pass / target clamp are part of the trained policy: every later step
+# (eval, render, export) must apply them, read by benchmark._build_env and
+# export_policy.py. Empty for every other run.
+DR_CONTRACT="$(cd "$HERE" && "$PY" -c "import dr; print(','.join(dr.contract_of(dr.parse_spec('$DR'))))")"
+export DR_CONTRACT
+[[ -n "$DR_CONTRACT" ]] && echo "== policy contract (applied to eval/render/export): $DR_CONTRACT"
+
 # Newest checkpoint = highest iteration number (warm starts continue the count).
 CKPT="$(find "$RUN/train" -name 'model_*.pt' | sed -E 's/.*model_([0-9]+)\.pt$/\1 &/' \
         | sort -n | tail -1 | cut -d' ' -f2-)"

@@ -48,6 +48,15 @@ def test_dr_canonical_order_and_dedup():
   assert dr.label(dr.parse_spec("gains,delay")) == "delay+gains"
 
 
+def test_dr_contract_components():
+  comps = dr.parse_spec("robust,smooth,lpf")
+  assert dr.contract_of(comps) == ("lpf",)
+  assert dr.contract_of(dr.parse_spec("robust")) == ()
+  d = dr.describe(dr.parse_spec("lpf,cliptargets,smooth"))
+  assert d["policy_contract"] == ["lpf", "cliptargets"] and d["lpf_alpha"] == 0.5
+  assert d["action_rate_weight_mult"] > 1
+
+
 def test_dr_typo_raises():
   with pytest.raises(ValueError, match="Unknown DR"):
     dr.parse_spec("dealy")

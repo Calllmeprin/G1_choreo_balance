@@ -458,8 +458,14 @@ def _build_env(
     cfg.task_layer.metrics["bench/_tap_body_pos"] = flat_scene.Metric(
         tap.hook(mdp.metric_error_body_pos), reduce="mean"
     )
-  if dr_components:
-    _dr_module().apply(cfg, dr_components)
+  # $DR_CONTRACT: low-pass / target clamp the POLICY was trained with
+  # (pipeline/dr.py CONTRACT). They are part of the policy, not of the test,
+  # so every eval, render and export of that policy applies them.
+  dr_mod = _dr_module()
+  comps = dr_mod.parse_spec(
+      ",".join([*dr_components, os.environ.get("DR_CONTRACT", "")]))
+  if comps:
+    dr_mod.apply(cfg, comps)
 
   if push_scale > 0:
     scaled = {
