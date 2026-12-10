@@ -105,6 +105,8 @@ push:
 # clip_targets (clamp PD targets to the joint range, as a deploy wrapper might)
 # (seconds at the start without the reference-based fall rules), thresholds.
 # required: false -> its failures print WARN and do not fail the gate.
+# push_schedule: [[t_s, vx, vy, vz, wroll, wpitch, wyaw], ...] = scripted
+# world-frame root velocity kicks at fixed times (test-motion set, tools/testset).
 # --------------------------------------------------------------------------
 scenarios:
   nominal: {required: true}
