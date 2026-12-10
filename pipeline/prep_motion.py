@@ -74,13 +74,18 @@ class LintThresholds:
 # ---------------------------------------------------------------------------
 
 
-def load_csv(path: str, robot: robot_config.RobotConfig | None = None
-             ) -> np.ndarray:
-  """Loads the motion CSV and checks the column count for the robot."""
+def load_csv(path: str, robot: robot_config.RobotConfig | None = None,
+             return_native: bool = False):
+  """Loads the motion CSV and checks the column count for the robot.
+
+  With return_native=True also returns whether the file was already in the
+  robot's own layout (True) or a source robot's CSV mapped by joint name.
+  """
   robot = robot or _ROBOT
   motion = np.loadtxt(path, delimiter=",", ndmin=2)
   mapped = robot_config.map_csv_columns(motion, robot)
-  if mapped is not motion:
+  native = mapped is motion
+  if not native:
     print(f"[prep_motion] {path}: {motion.shape[1]}-column CSV of"
           f" {robot.csv_source_robot} mapped by joint name to {robot.name}"
           f" ({mapped.shape[1]} columns)", file=sys.stderr)
@@ -91,7 +96,23 @@ def load_csv(path: str, robot: robot_config.RobotConfig | None = None
         f" {robot.nj} joints) for robot {robot.name}, got {motion.shape[1]}."
         " Is this clip retargeted to this robot?"
     )
-  return motion
+  return (motion, native) if return_native else motion
+
+
+def undo_playground_root_scale(motion: np.ndarray, k: float) -> np.ndarray:
+  """Pre-divides the root position by the Playground's CSV_ROOT_SCALE.
+
+  The Playground scales the root of EVERY CSV for a smaller robot (R1: k =
+  0.9377, meant for G1-29 clips). A native CSV (e.g. tools/retarget/robot_ik
+  output) is already at the robot's size, so we divide here and the
+  Playground's multiply restores it exactly (same first-frame origin).
+  """
+  if k == 1.0:
+    return motion
+  m = motion.copy()
+  m[:, :2] = m[0, :2] + (m[:, :2] - m[0, :2]) / k
+  m[:, 2] /= k
+  return m
 
 
 def slice_clip(
@@ -249,9 +270,8 @@ def main(argv: list[str] | None = None) -> int:
     args.input_fps = robot.csv_input_fps
 
   # 1) Load + slice.
-  motion = slice_clip(
-      load_csv(args.input_csv, robot), args.input_fps, args.start_s, args.end_s
-  )
+  motion, native = load_csv(args.input_csv, robot, return_native=True)
+  motion = slice_clip(motion, args.input_fps, args.start_s, args.end_s)
 
   # 2) Lint and save the report next to the outputs.
   os.makedirs(args.out_dir, exist_ok=True)
@@ -260,6 +280,7 @@ def main(argv: list[str] | None = None) -> int:
   report["robot"] = robot.name
   report["source"] = os.path.abspath(args.input_csv)
   report["slice_s"] = [args.start_s, args.end_s]
+  report["csv_native"] = bool(native)
   with open(os.path.join(args.out_dir, "lint.json"), "w") as f:
     json.dump(report, f, indent=2)
   print(json.dumps(report, indent=2))
@@ -275,6 +296,11 @@ def main(argv: list[str] | None = None) -> int:
 
   # 3) Trimmed CSV, then 4) NPZ via the official converter.
   csv_out = os.path.join(args.out_dir, "ref.csv")
+  if native and robot.csv_root_scale != 1.0:
+    print(f"[prep_motion] native {robot.name} CSV: root pre-divided by"
+          f" {robot.csv_root_scale:.4f} (the Playground multiplies it back)",
+          file=sys.stderr)
+    motion = undo_playground_root_scale(motion, robot.csv_root_scale)
   np.savetxt(csv_out, motion, delimiter=",", fmt="%.6f")
   convert_to_npz(csv_out, os.path.join(args.out_dir, "ref.npz"),
                  args.input_fps * args.speed, robot.control_hz)

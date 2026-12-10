@@ -105,6 +105,8 @@ This was written without a working simulator (the stack could not be installed w
 
 Robot facts (joints, default pose, gains, action scale, obs layout, CSV width, control rate, env id, ONNX I/O) live in `robots/<name>.yaml`; every script reads them. Default `g1_29`; choose another with `ROBOT=<name>` or `--robot`.
 
+For `ROBOT=g1_23` / `r1`, a 36-column G1-29 clip is mapped by joint name by default (`RETARGET=drop`: waist roll/pitch and wrist pitch/yaw are simply lost, the torso ends up 10-30 deg off on dance clips). `RETARGET=ik` first runs `tools/retarget/robot_ik.py` (whole-body IK on the target robot, CPU, seconds) so the torso, feet and hands match the source. See `tools/retarget/README.md`.
+
 ```bash
 # 15 Dec: fill robots/starter_kit_template.yaml from the starter kit, then
 .venv-tools/bin/python tools/check_interface.py --spec robots/starter_kit_15dec.yaml [--no_se]
