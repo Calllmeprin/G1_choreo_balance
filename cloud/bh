@@ -7,6 +7,8 @@
 #   bh check-interface --spec kit.yaml [args]      tools/check_interface.py
 #   bh export --motion ref.npz --checkpoint model.pt --out_dir DIR [--no_state_estimation]
 #   bh ckpt                                        list bundled checkpoints
+#   bh pip install <pkg|-r req.txt>               add starter-kit deps without moving our pins (BH_PIN=0: allow changes)
+#                                                  Docker: rebuilds the local image on top (persistent)
 #   bh py <args>                                   the Playground venv python
 #   bh shell                                       bash with everything on PATH
 set -euo pipefail
@@ -29,7 +31,11 @@ wp.init(); print('warp', wp.__version__, 'devices', [str(d) for d in wp.get_cuda
   check-interface) exec "$TOOLS_PY" "$REPO/tools/check_interface.py" "$@" ;;
   export) cd "$MJP_DIR" && exec "$PY" "$REPO/pipeline/export_policy.py" "$@" ;;
   ckpt)   cd "$BH_PREFIX/ckpt" && grep model_ SHA256SUMS | awk '{print $2}' ;;
+  pip)    [[ "${1:-}" == install ]] && shift
+          c=(); if [[ "${BH_PIN:-1}" == 1 ]]; then
+            "$BH_PREFIX/bin/uv" pip freeze --python "$PY" | grep -v '^-e' > /tmp/bh_pins.txt; c=(-c /tmp/bh_pins.txt); fi
+          exec "$BH_PREFIX/bin/uv" pip install --python "$PY" "${c[@]}" "$@" ;;
   py)     cd "$MJP_DIR" && exec "$PY" "$@" ;;
   shell)  exec bash ;;
-  help|*) sed -n '2,12p' "$0" ;;
+  help|*) sed -n '2,14p' "$0" ;;
 esac

@@ -35,6 +35,10 @@ MJP_BRANCH="$(git -C "$MJP_DIR" rev-parse --abbrev-ref HEAD)"
 echo "== playground: $MJP_BRANCH $(git -C "$MJP_DIR" rev-parse --short HEAD)"
 git clone -q --no-hardlinks --branch "$MJP_BRANCH" "$MJP_DIR" "$STAGE/playground"
 git -C "$STAGE/playground" remote remove origin
+# Playground git-clones mujoco_menagerie assets into <repo>/.local on first use (needs GitHub +
+# a writable dir). Ship the laptop's cache so the host never clones (and works offline).
+[[ -d "$MJP_DIR/.local" ]] && cp -a "$MJP_DIR/.local" "$STAGE/playground/.local" \
+  || echo "!! no $MJP_DIR/.local asset cache: hosts will clone menagerie from GitHub on first run"
 
 # ---- wheelhouse ----------------------------------------------------------
 WH="$STAGE/wheelhouse"
@@ -70,6 +74,7 @@ echo "== checkpoints: $(grep -c 'model_' "$STAGE/ckpt/SHA256SUMS") models, $(du 
 # ---- tools -----------------------------------------------------------------
 cp "$UV" "$STAGE/bin/uv"
 cp "$REPO/cloud/install.sh" "$STAGE/install.sh"
+cp "$REPO/cloud/Dockerfile.dockerignore" "$STAGE/.dockerignore"   # legacy docker builder reads only this
 cat > "$STAGE/BUNDLE_INFO" <<INFO
 built=$STAMP host=$(hostname)
 repo=$(git -C "$REPO" rev-parse --abbrev-ref HEAD)@$(git -C "$REPO" rev-parse HEAD)

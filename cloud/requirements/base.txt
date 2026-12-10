@@ -1,6 +1,7 @@
 # Every pinned package of env_lock/playground_requirements.txt except the CUDA stack (cu12.txt / cu13.txt),
 # the mujoco dev wheels (bundled in wheelhouse/, the nightly index drops old builds) and git deps (built into wheelhouse/).
 # Installed with --no-deps so nothing is re-resolved.
+# Dropped: pynput + evdev (keyboard teleop, Playground dev group; evdev is sdist-only and needs kernel headers). Nothing in training imports them.
 absl-py==2.5.1
 alabaster==1.0.0
 astroid==4.3.4
@@ -21,7 +22,6 @@ dm-env==1.6
 dm-tree==0.1.10
 docutils==0.22.4
 etils==1.15.0
-evdev==2.0.0
 execnet==2.1.2
 farama-notifications==0.0.6
 filelock==4.3.0
@@ -69,7 +69,6 @@ pybind11-stubgen==2.5.5
 pygments==2.21.0
 pyink==26.5.1
 pylint==4.1.4
-pynput==1.8.2
 pyopengl==3.1.10
 pyoptix==9.1.1
 pyparsing==3.3.3

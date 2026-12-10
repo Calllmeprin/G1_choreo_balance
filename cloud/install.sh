@@ -43,7 +43,8 @@ if [[ -n "${BH_IMAGE:-}" ]]; then        # prebuilt image from a registry (see c
   $DOCKER pull "$BH_IMAGE" && $DOCKER tag "$BH_IMAGE" "$IMG"
 elif ! $DOCKER image inspect "$IMG" >/dev/null 2>&1; then
   echo "== docker build $IMG (5-10 min, downloads torch)"
-  DOCKER_BUILDKIT=1 $DOCKER build -f "$B/repo/cloud/Dockerfile" --build-arg FLAVOR="$FLAVOR" -t "$IMG" "$B"
+  bk=0; $DOCKER buildx version >/dev/null 2>&1 && bk=1   # legacy builder if buildx is missing
+  DOCKER_BUILDKIT=$bk $DOCKER build -f "$B/repo/cloud/Dockerfile" --build-arg FLAVOR="$FLAVOR" -t "$IMG" "$B"
 fi
 mkdir -p "$PREFIX"/{bin,runs,home,clips}
 cp -a "$B/ckpt" "$PREFIX/" 2>/dev/null || true      # host copy, handy for scp/inspection
@@ -51,11 +52,18 @@ cat > "$PREFIX/bin/bh" <<EOF
 #!/usr/bin/env bash
 # Host wrapper: runs \`bh <verb>\` inside $IMG. Host paths under \$HOME work as-is (mounted at the same path).
 tty=(); [[ -t 0 && -t 1 ]] && tty=(-it)
+if [[ "\${1:-}" == pip ]]; then   # extra deps -> rebuild the image on top of itself (persistent, runs as root)
+  shift; [[ "\${1:-}" == install ]] && shift
+  d="\$(mktemp -d)"; args=""; for a in "\$@"; do args+=" '\$a'"; done
+  if [[ "\${1:-}" == -r ]]; then cp "\$2" "\$d/req.txt"; args="-r /tmp/req.txt"; fi
+  printf 'FROM %s\nCOPY . /tmp/\nRUN BH_PIN=\${BH_PIN:-1} bh pip install %s\n' "$IMG" "\$args" > "\$d/Dockerfile"
+  exec $DOCKER build -q -t "$IMG" "\$d"
+fi
 exec $DOCKER run --rm "\${tty[@]}" --gpus all --ipc=host --user "\$(id -u):\$(id -g)" \\
   -e HOME=/opt/bh-home -v "$PREFIX/home:/opt/bh-home" \\
   -v "$PREFIX/runs:/opt/bearhuss/repo/runs" -v "\$HOME:\$HOME" -w "\$PWD" \\
   -e NO_SE -e EXPORT -e NWORLD -e SEED -e SAVE_EVERY -e START_S -e END_S -e SPEED -e FORCE -e ROBOT \\
-  -e SMOKE_ITERS -e SMOKE_NWORLD -e SMOKE_CKPT \\
+  -e SMOKE_ITERS -e SMOKE_NWORLD -e SMOKE_CKPT -e BH_PIN \\
   $IMG "\$@"
 EOF
 chmod +x "$PREFIX/bin/bh"

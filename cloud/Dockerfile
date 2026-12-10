@@ -16,6 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 COPY . /tmp/bundle
 RUN bash /tmp/bundle/repo/cloud/bootstrap.sh --prefix /opt/bearhuss --flavor ${FLAVOR} --no-smoke \
  && rm -rf /tmp/bundle /opt/bearhuss/.uv-cache /root/.cache \
+ && chmod -R a+rwX /opt/bearhuss/playground/.local \
  && git config --system --add safe.directory "*" \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 ENV MJP_DIR=/opt/bearhuss/playground \

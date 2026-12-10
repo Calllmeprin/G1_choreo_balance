@@ -150,6 +150,7 @@ export MUJOCO_GL="\${MUJOCO_GL:-egl}"
 export PATH="$PREFIX/bin:\$PATH"
 ENV
 cp "$PREFIX/repo/cloud/bh" "$PREFIX/bin/bh"; chmod +x "$PREFIX/bin/bh"
+cp "$UV" "$PREFIX/bin/uv"   # for `bh pip install <starter-kit deps>`
 log "installed. Use:  source $PREFIX/env.sh && bh help"
 
 if (( DO_SMOKE )); then
