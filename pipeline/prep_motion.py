@@ -163,6 +163,18 @@ def lint_clip(
       "fast_root_spin": (avel > th.max_root_ang_vel, float(avel.max())),
       "fast_root_move": (lvel > th.max_root_lin_vel, float(lvel.max())),
   }
+  # Time (warped seconds) of each signal's worst frame. The thresholds only
+  # catch data glitches (a pelvis on the floor, a 40 rad/s retargeting spike).
+  # A merely HARD segment (large bow, fast arms) passes them by design, so the
+  # report also prints where each peak is, for a human to compare with where
+  # training episodes actually fail.
+  worst_at = {
+      "low_root": int(np.argmin(height)),
+      "tilted_root": int(np.argmax(tilt)),
+      "fast_joint": int(np.argmax(jvel)),
+      "fast_root_spin": int(np.argmax(avel)),
+      "fast_root_move": int(np.argmax(lvel)),
+  }
   duration = (motion.shape[0] - 1) * dt
   report = {
       "frames": int(motion.shape[0]),
@@ -170,6 +182,7 @@ def lint_clip(
       "speed": speed,
       "flags": {},
       "worst": {k: round(v, 3) for k, (_, v) in checks.items()},
+      "worst_at_s": {k: round(i * dt, 2) for k, i in worst_at.items()},
   }
   for name, (mask, _) in checks.items():
     segs = _segments(mask, dt)
