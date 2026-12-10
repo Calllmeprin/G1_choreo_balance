@@ -8,6 +8,13 @@ Outputs in --out_dir:
                      observation layout. Read from the Playground's own
                      constants, never typed by hand.
 
+With --kit_spec (or $KIT_SPEC) = the organizer's obs spec (robots/kits/):
+  the env is built from that spec's training layout (OBS_SPEC, written here
+  as obs_spec_train.json unless already set), the trained net is saved as
+  policy_train_layout.onnx, and obs_plan.json holds the adapter. The kit
+  deliverable is made by tools/onnx_io_adapter.py (new_clip.sh runs it with
+  the tools venv, which has onnxruntime for the equivalence check).
+
 Then a parity check: the exported TorchScript and the training-time policy
 must give the same actions on real observations from the env (max |diff|
 printed). If that number is not ~1e-6, do NOT put that file on a robot.
@@ -28,6 +35,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import _sim  # pylint: disable=g-import-not-at-top,wrong-import-position
+from robots import obs_spec  # pylint: disable=g-import-not-at-top,wrong-import-position
 from robots import robot_config  # pylint: disable=g-import-not-at-top,wrong-import-position
 
 
@@ -90,6 +98,8 @@ def main() -> int:
   p.add_argument("--device", default="cpu")
   p.add_argument("--robot", default=None,
                  help="robots/<name>.yaml name or path (default $ROBOT or g1_29)")
+  p.add_argument("--kit_spec", default=os.environ.get("KIT_SPEC") or None,
+                 help="organizer obs spec YAML (robots/kits/); default $KIT_SPEC")
   p.add_argument("--no_state_estimation", action="store_true",
                  help="Set if the checkpoint was trained with"
                       " has_state_estimation=False.")
@@ -102,9 +112,35 @@ def main() -> int:
   # here; that error is the correct outcome until the env is built to match.
   robot = robot_config.load(args.robot)
   robot_config.apply_playground_env(robot)  # error if it disagrees with $ROBOT
+  os.makedirs(args.out_dir, exist_ok=True)
+
+  # --- 0) Organizer obs spec: build the env in its training layout. ---
+  plan = None
+  if args.kit_spec:
+    if args.no_state_estimation:
+      print("[export] --kit_spec decides the obs; drop --no_state_estimation",
+            file=sys.stderr)
+      return 2
+    plan = obs_spec.load_plan(args.kit_spec, robot.name)
+    train_json = plan.train_json(robot.nj)
+    with open(os.path.join(args.out_dir, "obs_plan.json"), "w") as f:
+      json.dump({"train": train_json, "adapter": plan.adapter_json()}, f)
+    if os.environ.get("OBS_SPEC"):
+      with open(os.environ["OBS_SPEC"]) as f:
+        cur = json.load(f)
+      key = lambda d: [(t["name"], t["history"]) for t in d["actor_terms"]]
+      if key(cur) != key(train_json):
+        print(f"[export] OBS_SPEC={os.environ['OBS_SPEC']} disagrees with"
+              f" {args.kit_spec}: {key(cur)} vs {key(train_json)}", file=sys.stderr)
+        return 2
+    else:
+      path = os.path.join(os.path.abspath(args.out_dir), "obs_spec_train.json")
+      with open(path, "w") as f:
+        json.dump(train_json, f, indent=1)
+      os.environ["OBS_SPEC"] = path   # read by the Playground task at env build
+    print(plan.summary())
   loaded = _sim.load(args.motion, args.checkpoint, args.device,
                      env_id=robot.env_id)
-  os.makedirs(args.out_dir, exist_ok=True)
 
   # --- 1) Exports (rsl_rl's own exporters: normalizer is included). ---
   loaded.runner.export_policy_to_jit(args.out_dir, "policy.pt")
@@ -127,6 +163,10 @@ def main() -> int:
         if f.startswith("policy.onnx") and f != "policy.onnx":
           os.remove(os.path.join(args.out_dir, f))
       onnx.checker.check_model(onnx_path)
+      if plan is not None:
+        # keep the training-layout net under its own name; the kit file is
+        # made from it by tools/onnx_io_adapter.py
+        os.replace(onnx_path, os.path.join(args.out_dir, "policy_train_layout.onnx"))
     except Exception as e:  # pylint: disable=broad-except
       onnx_ok = False
       print(f"[export] could not embed ONNX weights ({e}); the export is NOT"
@@ -148,6 +188,20 @@ def main() -> int:
   # --- 3) Contract file. ---
   spec = deploy_spec(robot, loaded.control_dt, int(flat.shape[-1]),
                      not args.no_state_estimation)
+  if plan is not None:
+    spec["obs_width_expected"] = plan.train_dim
+    spec["obs_layout"] = [{"term": n + (f" (history {h})" if h else ""),
+                           "size": obs_spec.term_size(n, robot.nj) * (h + 1)}
+                          for n, h in plan.train_terms]
+    spec["has_state_estimation"] = None
+    spec["kit_spec"] = os.path.abspath(args.kit_spec)
+    spec["kit_obs_layout"] = [{"term": t.kit_name, "ours": t.ours, "dim": t.dim,
+                               "history": t.history} for t in plan.kit_terms]
+    spec["kit_obs_dim"] = plan.kit_dim
+    spec["kit_deliverable"] = plan.file_name
+    spec["notes"] = ("policy_train_layout.onnx takes OUR training layout; the"
+                     f" deliverable {plan.file_name} (tools/onnx_io_adapter.py)"
+                     " takes the kit's layout. " + spec["notes"])
   spec["parity_max_abs_diff"] = max_diff
   spec["onnx_exported"] = onnx_ok
   spec["checkpoint"] = os.path.abspath(args.checkpoint)

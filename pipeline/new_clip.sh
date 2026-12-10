@@ -19,6 +19,11 @@
 #   FORCE=1      train even if the clip lint flags something
 #   MONITOR=0    turn off the GPU/CPU/RAM logger (default on: RUN/usage.csv,
 #                one sample every MONITOR_EVERY=5 s, summary in usage_summary.json)
+#   KIT_SPEC     organizer obs spec YAML (robots/kits/, see robots/kits/README.md).
+#                Train/eval/render/export use its input layout (OBS_SPEC), and
+#                with EXPORT=1 the kit's single-file ONNX is written + validated.
+#   TOOLS_PY     python with onnx+onnxruntime (default $REPO/.venv-tools, else
+#                ~/src/G1_choreo_balance/.venv-tools)
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -68,6 +73,28 @@ mkdir -p "$RUN"
 LOG="$RUN/pipeline.log"
 exec > >(tee -a "$LOG") 2>&1   # everything below is also written to the log
 echo "== run folder: $RUN"
+stamp() { echo "== $(date +%F_%T) [stage] $*"; }   # grep '\[stage\]' for timings
+
+# ---------------------------------------------------------------------------
+# 0b) Organizer obs spec: compile it into the env's training layout. The
+#     Playground task (branch ness-obsspec) reads OBS_SPEC when it builds the
+#     env, in this process tree only (train, eval, render, export).
+# ---------------------------------------------------------------------------
+TOOLS_PY="${TOOLS_PY:-$REPO/.venv-tools/bin/python}"
+[[ -x "$TOOLS_PY" ]] || TOOLS_PY="$HOME/src/G1_choreo_balance/.venv-tools/bin/python"
+if [[ -n "${KIT_SPEC:-}" ]]; then
+  KIT_SPEC="$(realpath "$KIT_SPEC")"; export KIT_SPEC
+  if [[ "${NO_SE:-0}" == 1 ]]; then
+    echo "!! KIT_SPEC decides the observations; unset NO_SE"; exit 1
+  fi
+  ( cd "$REPO" && "$PY" robots/obs_spec.py compile --spec="$KIT_SPEC" --robot="$ROBOT" \
+      --out="$RUN/obs_spec_train.json" ) || { echo "!! KIT_SPEC does not compile"; exit 1; }
+  cp "$KIT_SPEC" "$RUN/kit_spec.yaml"
+  export OBS_SPEC="$RUN/obs_spec_train.json"
+elif [[ -n "${OBS_SPEC:-}" ]]; then
+  echo "!! OBS_SPEC is set without KIT_SPEC; unset it or set KIT_SPEC"; exit 1
+fi
+stamp "start robot=$ROBOT kit=${KIT_SPEC:-none}"
 
 # Usage logger (tools/usage_monitor.py, stdlib python, ~1 nvidia-smi call per
 # sample). Runs for the whole pipeline; stopped + summarised on exit, even on
@@ -124,11 +151,13 @@ TRAIN_ARGS=(--env="$ENV_ID" --device="$DEVICE" --seed="$SEED"
             --overrides="{\"max_iterations\": $ITERS, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
 [[ -n "$INIT_CKPT" ]] && TRAIN_ARGS+=(--resume_path="$INIT_CKPT")
 
+stamp "train start ($ITERS iters, $NWORLD envs)"
 t0=$(date +%s)
 ( cd "$MJP_DIR" && "$PY" -m mujoco_playground.rl.rsl_rl.train "${TRAIN_ARGS[@]}" )
 t1=$(date +%s)
 TRAIN_S=$((t1 - t0))
 echo "== train wall time: ${TRAIN_S}s for $ITERS iters"
+stamp "train done"
 
 # Newest checkpoint = highest iteration number (warm starts continue the count).
 CKPT="$(find "$RUN/train" -name 'model_*.pt' | sed -E 's/.*model_([0-9]+)\.pt$/\1 &/' \
@@ -151,6 +180,7 @@ t2=$(date +%s)
     --checkpoints="quick=$CKPT" --push_scales=0,1,2 \
     --episode_secs="$EP_SECS" "${EVAL_HW[@]}" ${NO_SE_BENCH:-} --out_dir="$RUN/eval" )
 EVAL_S=$(( $(date +%s) - t2 ))
+stamp "eval done"
 
 # ---------------------------------------------------------------------------
 # 4) Video with training-level pushes: always have something to show.
@@ -167,8 +197,19 @@ EVAL_S=$(( $(date +%s) - t2 ))
 if [[ "${EXPORT:-0}" == 1 ]]; then
   EXP_ARGS=(--motion="$REF" --checkpoint="$CKPT" --out_dir="$RUN/export")
   [[ "${NO_SE:-0}" == 1 ]] && EXP_ARGS+=(--no_state_estimation)
+  [[ -n "${KIT_SPEC:-}" ]] && EXP_ARGS+=(--kit_spec="$KIT_SPEC")
   ( cd "$MJP_DIR" && "$PY" "$HERE/export_policy.py" "${EXP_ARGS[@]}" ) || \
     echo "!! export failed; see log"
+  stamp "export done"
+  if [[ -n "${KIT_SPEC:-}" ]]; then
+    # The kit deliverable: trained net wrapped in the kit's I/O layout (one file).
+    DELIV="$RUN/export/$(cd "$REPO" && "$PY" -c "from robots import obs_spec as o; print(o.load_plan('$KIT_SPEC', '$ROBOT').file_name)")"
+    { "$TOOLS_PY" "$REPO/tools/onnx_io_adapter.py" --onnx="$RUN/export/policy_train_layout.onnx" \
+        --spec="$KIT_SPEC" --robot="$ROBOT" --out="$DELIV" &&
+      "$TOOLS_PY" "$REPO/tools/validate_onnx.py" --onnx="$DELIV" --spec="$KIT_SPEC" \
+        --json="$RUN/export/validate.json"; } || echo "!! kit deliverable FAILED (adapter/validate); see log"
+    stamp "kit deliverable $DELIV"
+  fi
 fi
 
 # ---------------------------------------------------------------------------

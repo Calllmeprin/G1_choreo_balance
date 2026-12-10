@@ -54,7 +54,14 @@ def spec_from_args(spec_path: str | None, robot: str | None,
   """Returns {'inputs': [...], 'outputs': [...], 'budget_ms': float, ...}."""
   if spec_path:
     kit = robot_config._read_structured(spec_path) or {}  # pylint: disable=protected-access
-    onnx_sec = kit.get("onnx") or {}
+    onnx_sec = dict(kit.get("onnx") or {})
+    if kit.get("observations") and (not onnx_sec.get("inputs")
+                                    or not onnx_sec.get("outputs")):
+      # Signature not written out: derive it from the obs list (robots/obs_spec.py).
+      from robots import obs_spec  # pylint: disable=g-import-not-at-top
+      plan = obs_spec.resolve(kit, obs_spec.robot_for_spec(kit, robot), spec_path)
+      onnx_sec["inputs"] = onnx_sec.get("inputs") or [plan.onnx_input]
+      onnx_sec["outputs"] = onnx_sec.get("outputs") or [plan.onnx_output]
     if not onnx_sec.get("inputs") or not onnx_sec.get("outputs"):
       raise ValueError(f"{spec_path}: onnx.inputs / onnx.outputs not filled in")
     hz = kit.get("control_hz") or 50.0
