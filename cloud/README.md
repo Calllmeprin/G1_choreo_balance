@@ -42,7 +42,7 @@ If the organizers' host has no ssh from outside (web console only), copy the tar
 
 ## No Docker (SageMaker / Jupyter / no root)
 
-`install.sh` falls back to `bootstrap.sh` automatically (or `--native`). It needs no root: Python 3.12 comes from uv (into `~/bearhuss/python`), system packages are skipped if `sudo` is unavailable (training is fine; only the video needs libEGL or OSMesa). For a plain `pip` fallback the exact frozen lists are `requirements/lock-cu12.txt` and `lock-cu13.txt` (Python 3.12):
+`install.sh` falls back to `bootstrap.sh` automatically (or `--native`). It needs no root: Python 3.12 comes from uv (into `~/bearhuss/python`), system packages are skipped if `sudo` is unavailable (training is fine; only the video needs libEGL or OSMesa). **Use `install.sh --native` first.** A plain-`pip` fallback is below, but it is NOT verified: on 10 Dec it failed twice here on read timeouts from pypi.nvidia.com (pip follows the pytorch index there for some nvidia-* wheels; uv took them from PyPI and worked). The exact frozen lists are `requirements/lock-cu12.txt` and `lock-cu13.txt` (Python 3.12):
 
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
