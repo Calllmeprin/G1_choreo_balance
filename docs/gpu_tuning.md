@@ -76,3 +76,19 @@ error is not worse; otherwise stay fp32. Ideally repeat with seed 1 (one seed fl
 ## Tools
 - `tools/usage_monitor.py` — live view / CSV / `--summary`; `new_clip.sh` logs
   `RUN/usage.csv` + `usage_summary.json` by default (`MONITOR=0` to disable).
+
+## 6. BF16 A/B result (11 Dec 07:53-09:10) — **do NOT use BF16=1**
+G1-23 dance1, warm start from model_2999, 1000 it, 4096 envs, push x1.5, no DR
+(PR #14 branch `ness/day15-prep` @ 8b8edee), interleaved A0 B0 A1 B1:
+
+| run | seed | train s | surv 0x/1x/2x | body / torso err |
+|---|---|---|---|---|
+| fp32 | 0 | 927 | 1.000/1.000/1.000 | 0.028 / 0.077 |
+| **bf16** | 0 | 802 | **0.000/0.000/0.000** | nan |
+| fp32 | 1 | 915 | 1.000/1.000/1.000 | 0.029 / 0.076 |
+| **bf16** | 1 | (stopped at it 3908/3999) | — | — |
+
+bf16 is 13% faster but **diverges at once**: the critic's value loss jumps 0.6 -> 2.5e9 at the
+2nd iteration (mean reward 1.6 -> -470 -> -1307), on both seeds. The resulting policy falls
+immediately and outputs NaN in eval. The +11% speed test was 40 iterations and never checked
+quality. Keep fp32 (BF16 default off). Not tested: bf16 from scratch.
