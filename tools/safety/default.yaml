@@ -121,6 +121,8 @@ scenarios:
   push_1x: {required: true, seeds: 5, push_scale: 1.0, min_survival: 0.8}
   push_2x: {required: false, seeds: 5, push_scale: 2.0, min_survival: 0.6}
   latency_1: {required: true, latency_steps: [1, 1]}
+  latency_1_5: {required: false, latency_steps: [1.5, 1.5]}     # 30 ms
+  latency_1_75: {required: false, latency_steps: [1.75, 1.75]}   # 35 ms
   latency_2: {required: false, latency_steps: [2, 2]}
   latency_rand_1_2: {required: true, seeds: 3, latency_steps: [1, 2]}
   obs_noise: {required: true, seeds: 3, obs_noise_scale: 1.0}
