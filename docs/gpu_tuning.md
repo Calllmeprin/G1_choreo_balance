@@ -92,3 +92,11 @@ bf16 is 13% faster but **diverges at once**: the critic's value loss jumps 0.6 -
 2nd iteration (mean reward 1.6 -> -470 -> -1307), on both seeds. The resulting policy falls
 immediately and outputs NaN in eval. The +11% speed test was 40 iterations and never checked
 quality. Keep fp32 (BF16 default off). Not tested: bf16 from scratch.
+
+Retry from **scratch** (11 Dec 09:48, same setup, no warm start): bf16 value loss
+1.2 -> 12.9 -> 15.7 -> **1.18e6** at iteration 3, reward -2 -> -320, vs fp32 scratch
+(dance1_first20s_1210_1739) 0.94 -> 0.08 and reward ~-1 over the same iterations.
+Stopped after ~25 iterations. So bf16 is broken for this task in both warm start and
+scratch, not a warm-start artefact. Likely cause: `train.py` wraps the WHOLE PPO update
+(value targets/returns, losses) in bf16 autocast; fixing it means changing the Playground
+trainer, which the pre-event rule forbids.
