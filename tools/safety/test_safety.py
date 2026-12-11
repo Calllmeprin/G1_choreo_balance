@@ -189,3 +189,116 @@ def test_bad_policies_fail(tmp_path, mode):
   bad = str(tmp_path / f"policy_{mode}.onnx")
   _wrap_policy(os.path.join(BUNDLE, "policy.onnx"), bad, mode)
   assert _run(bad, "nominal") == 1
+
+
+# ============================================================================
+# Stage show, sampled perturbations, drift, sensitivity, motion check.
+# ============================================================================
+def test_resolve_scenario_draws_ranges_per_seed():
+  from tools.safety import sim  # pylint: disable=g-import-not-at-top
+  sc = {"friction_scale": [0.5, 1.0], "kp_scale": [0.9, 1.1], "mass_scale": 1.1,
+        "latency_steps_episode": [0.0, 1.0]}
+  a, pa = sim.resolve_scenario(sc, 0, 23, 4)
+  b, pb = sim.resolve_scenario(sc, 1, 23, 4)
+  a2, _ = sim.resolve_scenario(sc, 0, 23, 4)
+  assert 0.5 <= a["friction_scale"] <= 1.0 and a["mass_scale"] == 1.1
+  assert a["kp_scale"].shape == (23,) and a["friction_scale"] != b["friction_scale"]
+  assert a["friction_scale"] == a2["friction_scale"]          # deterministic
+  assert a["latency_steps"][0] == a["latency_steps"][1]       # fixed per seed
+  assert a["latency_steps"][0] * 4 == round(a["latency_steps"][0] * 4)
+  assert set(pa) == {"friction_scale", "kp_scale_mean", "latency_steps"}
+  assert "mass_scale" not in pb
+
+
+def test_drift_check_and_sensitivity_table():
+  from tools.safety import sensitivity  # pylint: disable=g-import-not-at-top
+  prof, cfg = _prof(), config.load_config()
+  l = _log(prof)
+  l.xy_err, l.travel = np.linspace(0, 0.8, 200), np.linspace(0, 1.5, 200)
+  thr = dict(cfg["thresholds"], drift_xy_max_m=0.5, stage_radius_m=None)
+  res = checks.run_checks([l], thr, prof, {}, True)
+  assert _status(res, "drift_xy_max") == "FAIL"
+  assert _status(res, "travel_max") == "INFO"
+  # falls only at low friction -> the low bucket holds all falls
+  logs = []
+  for i, f in enumerate(np.linspace(0.5, 1.25, 30)):
+    g = _log(prof, n=10, fell=f < 0.7)
+    g.params = {"friction_scale": f, "kp_scale_mean": 1.0 + 0.01 * (i % 3)}
+    logs.append(g)
+  rows = sensitivity.table(logs)
+  fr = [r for r in rows if r["param"] == "friction_scale"]
+  assert fr[0]["falls"] == sum(r["falls"] for r in fr) > 0
+  sp = sensitivity.spread(rows)
+  assert sp["friction_scale"] > sp.get("kp_scale_mean", 0.0)
+
+
+def test_staged_motion_starts_and_ends_standing():
+  _need_bundle()
+  from tools.safety import sim, stage  # pylint: disable=g-import-not-at-top
+  prof = _prof()
+  mo = sim.load_motion(os.path.join(BUNDLE, "ref.npz"), len(prof["joints"]))
+  st = stage.staged_motion(mo, os.path.join(BUNDLE, "g1_23_scene.xml"), prof,
+                           {"hold_in_s": 1.0, "ramp_in_s": 2.0, "ramp_out_s": 2.0,
+                            "hold_s": 5.0}, seconds=4.0)
+  default = np.array(prof["default_pose"]["joint_pos"])
+  dt = prof["control_dt_s"]
+  assert np.allclose(st["joint_pos"][0], default)
+  assert np.allclose(st["joint_pos"][-1], default)
+  n_clip = int(4.0 / dt) + 1
+  assert len(st["joint_pos"]) == n_clip + int(round(10.0 / dt)) - 1
+  assert stage.phase_at(st, 0) == "hold_in" and stage.phase_at(st, 10 ** 6) == "hold"
+  # no teleport between frames anywhere (bodies move < 10 cm per 20 ms)
+  step = np.linalg.norm(np.diff(st["body_pos_w"], axis=0), axis=-1).max()
+  assert step < 0.1
+  for k in ("body_pos_w", "body_quat_w", "joint_vel"):
+    assert st[k].shape[0] == st["joint_pos"].shape[0]
+
+
+def test_stage_and_sampled_scenarios_run():
+  _need_bundle()
+  assert _run(os.path.join(BUNDLE, "policy.onnx"), "stage_nominal,stage_dr") == 0
+
+
+def test_check_motion_runs_on_reference():
+  _need_bundle()
+  from tools.safety import check_motion  # pylint: disable=g-import-not-at-top
+  r = check_motion.check_motion(os.path.join(BUNDLE, "g1_23_scene.xml"), _prof(),
+                                dict(np.load(os.path.join(BUNDLE, "ref.npz"))))
+  assert r["frames"] > 0 and 0.0 <= r["collision_frac"] <= 1.0
+
+
+def test_stage_cli_writes_training_clip(tmp_path):
+  _need_bundle()
+  from tools.safety import stage  # pylint: disable=g-import-not-at-top
+  out = str(tmp_path / "staged.npz")
+  assert stage.main(["--robot", "g1_23", "--train_xml",
+                     os.path.join(BUNDLE, "g1_23_scene.xml"), "--motion",
+                     os.path.join(BUNDLE, "ref.npz"), "--out", out,
+                     "--seconds", "2"]) == 0
+  src, st = np.load(os.path.join(BUNDLE, "ref.npz")), np.load(out)
+  for k in src.files:
+    assert k in st.files
+    if k != "fps":
+      assert st[k].shape[1:] == src[k].shape[1:], k
+  assert np.isfinite(st["body_ang_vel_w"]).all()
+
+
+def test_official_r1_gets_head_joints():
+  """Unitree's R1 file welds the head; r1_26 needs it back (UNITREE_MUJOCO=dir)."""
+  root = os.environ.get("UNITREE_MUJOCO")
+  r1_26 = os.environ.get("SAFETY_TEST_R1_26_XML")
+  if not root or not r1_26:
+    pytest.skip("set UNITREE_MUJOCO and SAFETY_TEST_R1_26_XML")
+  import mujoco  # pylint: disable=g-import-not-at-top
+  from tools.safety import sim  # pylint: disable=g-import-not-at-top
+  with open(os.path.join(REPO, "robots", "profiles", "r1_26.yaml"), encoding="utf-8") as f:
+    prof = yaml.safe_load(f)
+  spec = mujoco.MjSpec.from_file(os.path.join(root, "unitree_robots", "r1", "scene.xml"))
+  before = spec.compile().body_mass.sum()
+  added = sim._add_missing_joints(spec, mujoco.MjModel.from_xml_path(r1_26), prof["joints"],
+                                  dict(zip(prof["joints"], prof["effort_limit_Nm"])))
+  m = spec.compile()
+  assert added == ["head_pitch_joint", "head_yaw_joint"]
+  assert abs(m.body_mass.sum() - before) < 1e-6
+  for j in added:
+    m.joint(j)

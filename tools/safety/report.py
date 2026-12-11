@@ -52,7 +52,28 @@ def print_console(meta: dict, static_rows: list, scenario_rows: list, overall: s
     for r in bad:
       print(f"         {r.status} {r.name} = {_fmt(r.value)} {r.unit} "
             f"(limit {r.op} {_fmt(r.limit)}) {r.detail}")
+    if row.get("fall_phases"):
+      print("         falls by stage phase: " + ", ".join(
+          f"{k} {v}" for k, v in row["fall_phases"].items()))
+    for line in _sens_lines(row, top=2):
+      print("         " + line)
   print(f"\nOVERALL: {overall}\n")
+
+
+def _sens_lines(row: dict, top: int = 99) -> list:
+  """'friction_scale: 0.50-0.75 4/13 fell | ...' for the params that matter most."""
+  rows = row.get("sensitivity") or []
+  if not rows or not any(r["falls"] for r in rows):
+    return []
+  from tools.safety import sensitivity  # pylint: disable=g-import-not-at-top
+  spread = sensitivity.spread(rows)
+  order = sorted(spread, key=lambda k: -spread[k])[:top]
+  out = []
+  for k in order:
+    cells = [f"{r['lo']:.3g}-{r['hi']:.3g}: {r['falls']}/{r['n']}"
+             for r in rows if r["param"] == k]
+    out.append(f"{k} (falls per range): " + " | ".join(cells))
+  return out
 
 
 # ============================================================================
@@ -68,7 +89,8 @@ def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str
   # One summary table: scenario x key metrics.
   keys = ["survival_rate", "joint_limit_margin_min", "torque_sat_frac",
           "joint_vel_max", "action_rate_max", "action_jerk_max", "tilt_max",
-          "self_collision_frac", "nonfoot_ground_frac", "torso_err_mean"]
+          "self_collision_frac", "nonfoot_ground_frac", "torso_err_mean",
+          "drift_xy_max"]
   lines += ["", "## Scenarios", "",
             "| scenario | req | verdict | " + " | ".join(keys) + " |",
             "|---" * (len(keys) + 3) + "|"]
@@ -98,6 +120,20 @@ def to_markdown(meta: dict, static_rows: list, scenario_rows: list, overall: str
                      f"{r.unit} (limit {r.op} {_fmt(r.limit)}) {r.detail}")
   if not any_bad:
     lines.append("- none")
+  # Stage shows and sampled perturbations.
+  sens = [row for row in scenario_rows if _sens_lines(row) or row.get("fall_phases")]
+  if sens:
+    lines += ["", "## Where and why it falls (sampled scenarios)", "",
+              "Fall count per range of each sampled parameter, strongest first. "
+              "One-factor view of a joint random draw: confirm a factor with a "
+              "scenario that varies only it.", ""]
+    for row in sens:
+      lines.append(f"### {row['name']}")
+      if row.get("fall_phases"):
+        lines.append("- falls by stage phase: " + ", ".join(
+            f"{k} {v}" for k, v in row["fall_phases"].items()))
+      lines += [f"- {x}" for x in _sens_lines(row)]
+      lines.append("")
   return "\n".join(lines) + "\n"
 
 

@@ -2,7 +2,7 @@
 
 Measuring how accurately and how robustly a Unitree G1 humanoid, trained with reinforcement learning in MuJoCo Playground, reproduces reference motions (a walk and a dance clip) while being pushed.
 
-Submission to the MIT Media Lab **Robot Coding Competition @ Bangkok 2026**. Everything below is measured in simulation, and every measured number in this README comes from a CSV in [`results/`](results/).
+Submission to the MIT Media Lab **Robot Coding Competition @ Bangkok 2026**. For the competition package (policy format, safety gate, pre-submit check, backup) see [SUBMISSION.md](SUBMISSION.md). Everything below is measured in simulation, and every measured number in this README comes from a CSV in [`results/`](results/).
 
 ## Summary
 
