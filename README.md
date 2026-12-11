@@ -291,6 +291,7 @@ Several checkpoints can be compared in one figure: `--checkpoints=baseline=a.pt,
 eval/benchmark.py              rollouts, metrics, CSV and figures
 eval/test_benchmark_logic.py   unit tests (fake environment)
 tools/results_table.py         results.csv -> Markdown table
+tools/gpustatus.sh             read-only snapshot: GPU, running trainings (iter, it/s, ETA), queue jobs
 results/<run>/                 results.csv, run_info.json, survival_vs_push.{png,pdf}, tracking_vs_push.{png,pdf}
 ```
 
