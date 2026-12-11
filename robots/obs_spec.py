@@ -166,6 +166,8 @@ class Plan:
   file_name: str
   matches_default: str | None                 # "with_se" / "without_se" / None
   notes: list[str]
+  history_layout: str = "term_major"          # kit's, for the printed layout table
+  history_order: str = "oldest_first"
 
   @property
   def retrain_needed(self) -> bool:
@@ -199,15 +201,32 @@ class Plan:
   def summary(self) -> str:
     lines = [f"Obs plan: {self.spec_path} -> robot {self.robot}",
              f"  kit input  {self.kit_dim} floats, {len(self.kit_terms)} term(s):"]
-    off = 0
-    for t in self.kit_terms:
-      n = t.dim * (t.history + 1)
-      sc = (f"scale {t.scale[0]:g}" if np.allclose(t.scale, t.scale[0])
-            else "scale per-elem")
-      lines.append(f"    [{off:4d}:{off + n:4d}] {t.kit_name:<22} -> {t.ours:<20}"
-                   f" dim {t.dim:3d} x{t.history + 1} {sc}"
-                   + (f" clip {t.clip}" if t.clip else ""))
-      off += n
+    def sc(t):
+      return (f"scale {t.scale[0]:g}" if np.allclose(t.scale, t.scale[0])
+              else "scale per-elem")
+    hist = self.kit_terms[0].history if self.kit_terms else 0
+    if self.history_layout == "frame_major" and hist:
+      # Offsets as they really are in the kit vector: whole frames, each frame
+      # = all terms once. Printing term blocks here would not match the kit docs.
+      fw = sum(t.dim for t in self.kit_terms)
+      ages = (list(range(hist + 1)) if self.history_order == "newest_first"
+              else list(range(hist, -1, -1)))
+      lines.append(f"    frame-major: {hist + 1} frames x {fw} floats, {self.history_order}"
+                   f" (frame at [0:{fw}] = age {ages[0]}, age 0 = current)")
+      off = 0
+      for t in self.kit_terms:
+        lines.append(f"    [{off:4d}:{off + t.dim:4d}] +k*{fw:<4d} {t.kit_name:<15} -> {t.ours:<20}"
+                     f" dim {t.dim:3d} {sc(t)}" + (f" clip {t.clip}" if t.clip else ""))
+        off += t.dim
+    else:
+      off = 0
+      for t in self.kit_terms:
+        n = t.dim * (t.history + 1)
+        order = f" {self.history_order}" if t.history else ""
+        lines.append(f"    [{off:4d}:{off + n:4d}] {t.kit_name:<22} -> {t.ours:<20}"
+                     f" dim {t.dim:3d} x{t.history + 1}{order} {sc(t)}"
+                     + (f" clip {t.clip}" if t.clip else ""))
+        off += n
     lines.append(f"  training   {self.train_dim} floats: "
                  + ", ".join(f"{n}{f'(H{h})' if h else ''}" for n, h in self.train_terms))
     if self.matches_default:
@@ -338,15 +357,48 @@ def resolve(spec: dict, robot: robot_config.RobotConfig,
                  " observation; confirm the kit does the same (vs zeros)")
 
   # --- training layout ------------------------------------------------------
+  # Kits that split `command` into ref_joint_pos + ref_joint_vel give the SAME
+  # 2nj numbers. When training them as our `command` (first / second joint
+  # block) makes the term set equal a default layout, do that: default-layout
+  # checkpoints then work, EXPORT ONLY instead of a 50-min retrain (fake kit
+  # V1, 11 Dec). Retrain-path kits keep the separate terms, so layouts that
+  # kit-trained checkpoints already use (rehearsal B/C, 11 Dec night) never
+  # change under them. No merge with a clip (train_clip is per term).
+  split = {"ref_joint_pos": 0, "ref_joint_vel": 1}
+  halves = [t for t in used if t.ours in split]
+  can_merge = (len(halves) == 2 and "command" not in seen
+               and halves[0].history == halves[1].history == 0
+               and not any(t.clip for t in halves))
   default_order = [n for n, _ in robot.actor_obs_layout(True)]
-  by_ours = {t.ours: t for t in used}
-  train_names = ([n for n in default_order if n in by_ours]
-                 + [t.ours for t in used if t.ours not in default_order])
-  train_terms = [(n, by_ours[n].history) for n in train_names]
-  matches = None
-  for key, se in (("with_se", True), ("without_se", False)):
-    if train_terms == [(n, 0) for n, _ in robot.actor_obs_layout(se)]:
-      matches = key
+
+  def train_layout(merge: bool):
+    tt = lambda t: "command" if merge and t.ours in split else t.ours
+    by: dict[str, KitTerm] = {}
+    for t in used:
+      by.setdefault(tt(t), t)
+    names = list(dict.fromkeys(tt(t) for t in used))
+    seq = [n for n in default_order if n in by] + [n for n in names if n not in default_order]
+    terms = [(n, by[n].history) for n in seq]
+    match = None
+    for key, se in (("with_se", True), ("without_se", False)):
+      if terms == [(n, 0) for n, _ in robot.actor_obs_layout(se)]:
+        match = key
+    return terms, match
+
+  train_terms, matches = train_layout(False)
+  merge_cmd = False
+  if can_merge and matches is None:
+    m_terms, m_match = train_layout(True)
+    if m_match is not None:
+      train_terms, matches, merge_cmd = m_terms, m_match, True
+      notes.append("kit ref_joint_pos + ref_joint_vel = our `command` (2 joint blocks):"
+                   " exported as command")
+
+  def train_term(t: KitTerm) -> str:
+    return "command" if merge_cmd and t.ours in split else t.ours
+
+  def block_off(t: KitTerm) -> int:
+    return split[t.ours] * nj if merge_cmd and t.ours in split else 0
   if matches is None:
     if any(t.ours in ("motion_anchor_pos_b", "base_lin_vel") for t in used):
       notes.append("kit gives motion_anchor_pos_b/base_lin_vel: a real robot needs a"
@@ -422,7 +474,7 @@ def resolve(spec: dict, robot: robot_config.RobotConfig,
     if t.ours == IGNORE:
       continue
     oe = our_elem(t, e)
-    ti = train_index[(t.ours, age, oe)]
+    ti = train_index[(train_term(t), age, oe + block_off(t))]
     if obs_perm[ti] != -1:
       raise SpecError(f"internal: train element {ti} mapped twice")
     obs_perm[ti] = kpos
@@ -472,7 +524,8 @@ def resolve(spec: dict, robot: robot_config.RobotConfig,
 
   return Plan(robot.name, spec_path, kit_terms, train_terms, train_clip, kit_dim,
               train_dim, obs_perm, obs_mul, obs_add, act_perm, act_mul, act_add,
-              oin, oout, onnx_sec.get("file_name") or "policy.onnx", matches, notes)
+              oin, oout, onnx_sec.get("file_name") or "policy.onnx", matches, notes,
+              layout, order)
 
 
 def robot_for_spec(spec: dict, robot: str | None) -> robot_config.RobotConfig:
@@ -485,7 +538,50 @@ def load_plan(spec_path: str, robot: str | None = None) -> Plan:
   return resolve(spec, robot_for_spec(spec, robot), spec_path)
 
 
+def training_signature(train_json: str | None, robot: robot_config.RobotConfig) -> tuple:
+  """What a checkpoint's actor input means: "DEFAULT" (no OBS_SPEC, or a
+  compiled spec equal to our with_se layout) or the compiled term list."""
+  if not train_json or not os.path.exists(train_json):
+    return ("DEFAULT",)
+  with open(train_json) as f:
+    terms = json.load(f)["actor_terms"]
+  sig = tuple((t["name"], int(t.get("history") or 0),
+               json.dumps(t.get("clip_min")), json.dumps(t.get("clip_max"))) for t in terms)
+  default = tuple((n, 0, "null", "null") for n, _ in robot.actor_obs_layout(True))
+  return ("DEFAULT",) if sig == default else sig
+
+
+def warm_start_check(init_ckpt: str, train_json: str | None,
+                     robot: robot_config.RobotConfig) -> str | None:
+  """None if init_ckpt was trained with the same actor input meaning as this
+  run (train_json = this run's compiled OBS_SPEC or None), else the reason.
+
+  Catches the silent case: two layouts of the SAME width (e.g. gravity in
+  place of lin vel) load without a shape error and train on wrong semantics.
+  """
+  init_run = os.path.dirname(os.path.dirname(os.path.abspath(init_ckpt)))
+  init_json = os.path.join(init_run, "obs_spec_train.json")
+  a = training_signature(init_json, robot)
+  b = training_signature(train_json, robot)
+  if a == b:
+    return None
+  def show(sig):
+    return "default layout" if sig == ("DEFAULT",) else ", ".join(
+        f"{n}{f'(H{h})' if h else ''}" for n, h, _, _ in sig)
+  return (f"checkpoint {init_ckpt} was trained on [{show(a)}], this run trains on"
+          f" [{show(b)}]. Warm start only from a run with the SAME KIT_SPEC"
+          f" (or none on both sides).")
+
+
 def main(argv: list[str] | None = None) -> int:
+  argv = sys.argv[1:] if argv is None else argv
+  if argv and argv[0] == "warmcheck":
+    # obs_spec.py warmcheck <init_ckpt> <this run's obs_spec_train.json or ''> <robot>
+    reason = warm_start_check(argv[1], argv[2] or None, robot_config.load(argv[3]))
+    if reason:
+      print(f"!! {reason}", file=sys.stderr)
+      return 3
+    return 0
   p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
   p.add_argument("cmd", choices=["plan", "compile"])
   p.add_argument("--spec", required=True, help="kit YAML/JSON")

@@ -3,6 +3,7 @@
 #   bh train <clip.csv> [iters=500] [init_ckpt]   pipeline/new_clip.sh (env vars: NO_SE EXPORT NWORLD SEED START_S END_S SPEED ...)
 #   bh smoke                                       GPU check + 20-iter warm-start train + eval + render + ONNX export + validate
 #   bh gpu                                         print GPU / torch / warp info
+#   bh preflight [--touch-gpu] [--json f]         tools/preflight.py: GPU/driver, disk, net, pins vs lock, imports, docker, render
 #   bh validate <policy.onnx> [args]               tools/validate_onnx.py (CPU)
 #   bh check-interface --spec kit.yaml [args]      tools/check_interface.py
 #   bh export --motion ref.npz --checkpoint model.pt --out_dir DIR [--no_state_estimation]
@@ -27,6 +28,8 @@ print('torch', torch.__version__, 'cuda', torch.version.cuda, 'available', torch
 if torch.cuda.is_available():
     cc = torch.cuda.get_device_capability(); print('device', torch.cuda.get_device_name(), 'sm_%d%d' % cc, 'archs', torch.cuda.get_arch_list())
 wp.init(); print('warp', wp.__version__, 'devices', [str(d) for d in wp.get_cuda_devices()])" ;;
+  preflight) exec "$PY" "$REPO/tools/preflight.py" --target aws --flavor "$(cut -d" " -f1 "$BH_PREFIX/FLAVOR" 2>/dev/null || echo cu13)" \
+             --py "$PY" --tools_py "$TOOLS_PY" --mjp_dir "${MJP_DIR:-$BH_PREFIX/playground}" "$@" ;;
   validate) exec "$TOOLS_PY" "$REPO/tools/validate_onnx.py" --onnx "$@" ;;
   check-interface) exec "$TOOLS_PY" "$REPO/tools/check_interface.py" "$@" ;;
   export) cd "$MJP_DIR" && exec "$PY" "$REPO/pipeline/export_policy.py" "$@" ;;
@@ -37,5 +40,5 @@ wp.init(); print('warp', wp.__version__, 'devices', [str(d) for d in wp.get_cuda
           exec "$BH_PREFIX/bin/uv" pip install --python "$PY" "${c[@]}" "$@" ;;
   py)     cd "$MJP_DIR" && exec "$PY" "$@" ;;
   shell)  exec bash ;;
-  help|*) sed -n '2,14p' "$0" ;;
+  help|*) sed -n '2,15p' "$0" ;;
 esac

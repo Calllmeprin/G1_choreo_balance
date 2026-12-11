@@ -164,7 +164,9 @@ def build_report(run: str, meta: dict[str, str]) -> tuple[str, dict[str, str]]:
   md.append(
       f"- robot `{meta.get('robot', '?')}`, {meta.get('iters', '?')} iters "
       f"({meta.get('init') or 'scratch'}), train {meta.get('train_s', '?')} s, "
-      f"{meta.get('nworld', '?')} envs on {meta.get('device', '?')}")
+      f"{meta.get('nworld', '?')} envs on {meta.get('device', '?')}"
+      + (" (**bf16** PPO update)" if meta.get("bf16") == "1" else "")
+      + (f", auto-resumes {meta['resumes']}" if meta.get("resumes", "0") not in ("", "0") else ""))
   md.append(
       f"- playground `{meta.get('branch', '?')}@{meta.get('commit', '?')}`, "
       f"DR **{meta.get('dr', 'none')}**, push mult {meta.get('push_mult', '1') or '1'}")

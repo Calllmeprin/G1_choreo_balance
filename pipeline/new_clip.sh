@@ -34,6 +34,27 @@
 #                clip, e.g. a full song)
 #   SEAMS        seams sidecar of a chained routine (default: <clip>.seams.json
 #                next to the CSV if it exists) -> seam metrics in the report
+#   BF16=1       opt-in: bfloat16 autocast for the PPO update (train.py
+#                --use_bfloat16; sim + rollout stay fp32). Measured 11 Dec on
+#                g23 walk1: +11% steps/s at 4096 envs, +51% with NWORLD=16384.
+#                No-op without a bf16 GPU.
+#                !! NEVER with a warm start (3rd arg INIT_CKPT): GPU A/B 11 Dec
+#                fine-tuning a trained policy with bf16 diverged on both seeds
+#                (value loss 2.5e9 at iter 2, NaN, survival 0; fp32 = 1.000),
+#                for only ~13% speed. See docs/gpu_tuning.md sec 6 (PR #4).
+#                new_clip.sh refuses BF16=1 + INIT_CKPT unless BF16_FORCE=1.
+#                Scratch-run quality is also unverified.
+#   AUTO_RESUME=1  opt-in: if the trainer dies (CUDA error, OOM kill, NaN...),
+#                restart it from the newest LOADABLE checkpoint of this run,
+#                actor+critic+optimizer+iteration (pipeline/resume.py), up to
+#                AUTO_RESUME_MAX=3 times, AUTO_RESUME_WAIT=60 s apart. Ctrl-C
+#                (rc 130/143) is never retried. Off = old behaviour exactly.
+#   RESUME_RUN=<run dir>  continue an unfinished run in place (after a reboot,
+#                a killed terminal...): pipeline/resume_run.sh <run> sets this
+#                and replays the run's saved settings (<run>/run.env). Prep is
+#                skipped if ref.npz exists; training continues at the newest
+#                checkpoint; eval/render/export/report run as usual.
+#                tools/resume_unfinished.sh finds such runs (for @reboot cron).
 #
 # Why the venv python and not `uv run`: `uv run` may re-sync the environment
 # against the lock file. The day before the event is the worst time for a
@@ -54,6 +75,14 @@ INIT_CKPT="${3:-}"
 if [[ -n "$INIT_CKPT" && ! -f "$INIT_CKPT" ]]; then
   echo "!! checkpoint not found: $INIT_CKPT"; exit 1
 fi
+# bf16 + warm start diverged in the 11 Dec GPU A/B (value loss 2.5e9, NaN,
+# survival 0 on both seeds). Refuse it before any work is done.
+if [[ "${BF16:-0}" == 1 && -n "$INIT_CKPT" && "${BF16_FORCE:-0}" != 1 ]]; then
+  echo "!! BF16=1 with a warm start (INIT_CKPT) diverges: value loss 2.5e9 -> NaN,"
+  echo "!! survival 0 in the 11 Dec A/B (docs/gpu_tuning.md sec 6). Drop BF16=1."
+  echo "!! (BF16_FORCE=1 overrides, for experiments only)"
+  exit 1
+fi
 # NO_SE=1 builds a 154-wide actor input; every checkpoint trained with the
 # default env is 160 wide, so loading it fails on a shape mismatch.
 if [[ -n "$INIT_CKPT" && "${NO_SE:-0}" == 1 ]]; then
@@ -67,6 +96,17 @@ REPO="$(dirname "$HERE")"
 MJP_DIR="${MJP_DIR:-$HOME/mujoco_playground}"
 PY="${PY:-$MJP_DIR/.venv/bin/python}"
 DEVICE="${DEVICE:-cuda:0}"
+# DEVICE=cpu must not touch the GPU at all: warp/torch still opened a CUDA
+# context in every step (11 Dec: CPU smokes slowed the night queue 0.87 -> 1.12
+# s/iter). Hide the GPU unless the caller chose devices explicitly.
+if [[ "$DEVICE" == cpu && -z "${CUDA_VISIBLE_DEVICES+x}" ]]; then
+  export CUDA_VISIBLE_DEVICES= JAX_PLATFORMS=cpu
+  # NVIDIA's EGL also opens a GPU context for the demo render: use mesa's.
+  MESA_EGL=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+  if [[ -f "$MESA_EGL" && -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ]]; then
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_EGL"
+  fi
+fi
 NWORLD="${NWORLD:-4096}"
 SAVE_EVERY="${SAVE_EVERY:-100}"
 SEED="${SEED:-0}"
@@ -78,12 +118,42 @@ PG_ENV="$(cd "$REPO" && "$PY" -c "from robots import robot_config as r; c=r.load
 for kv in $PG_ENV; do export "$kv"; done
 
 NAME="$(basename "$CLIP" .csv)"
-RUN="$REPO/runs/${NAME}_$(date +%m%d_%H%M)"
+if [[ -n "${RESUME_RUN:-}" ]]; then
+  # Continue an unfinished run in place (pipeline/resume_run.sh sets this).
+  RUN="$(realpath "$RESUME_RUN")"
+  [[ -f "$RUN/run.env" ]] || { echo "!! RESUME_RUN=$RUN has no run.env (started before auto-resume existed?)"; exit 1; }
+else
+  RUN="$REPO/runs/${NAME}_$(date +%m%d_%H%M)"
+fi
 mkdir -p "$RUN"
 LOG="$RUN/pipeline.log"
 exec > >(tee -a "$LOG") 2>&1   # everything below is also written to the log
-echo "== run folder: $RUN"
+echo "== run folder: $RUN${RESUME_RUN:+ (RESUMED $(date +%F_%T))}"
 stamp() { echo "== $(date +%F_%T) [stage] $*"; }   # grep '\[stage\]' for timings
+
+# One pipeline per run folder: a lock held for the whole script. A reboot
+# releases it, so tools/resume_unfinished.sh can tell "crashed/rebooted" from
+# "still running in another terminal".
+exec {RUN_LOCK_FD}>"$RUN/.pipeline.lock"
+flock -n "$RUN_LOCK_FD" || { echo "!! another new_clip.sh is running on $RUN"; exit 1; }
+
+# Everything needed to replay this exact run after a reboot (resume_run.sh).
+# Written once, at the first start; a resume never rewrites it. Only vars that
+# are set are saved; OBS_SPEC/G1_VARIANT are derived again from KIT_SPEC/ROBOT.
+if [[ -z "${RESUME_RUN:-}" ]]; then
+  {
+    echo "# written by new_clip.sh $(date +%F_%T); sourced by pipeline/resume_run.sh"
+    printf 'RESUME_ARGS=(%q %q %q)\n' "$CLIP" "$ITERS" "$INIT_CKPT"
+    printf 'RESUME_CWD=%q\n' "$PWD"   # relative KIT_SPEC/SEAMS resolve from here
+    for v in MJP_DIR PY DEVICE NWORLD SAVE_EVERY SEED NO_SE EXPORT ROBOT FORCE MONITOR \
+             MONITOR_EVERY KIT_SPEC TOOLS_PY DR EVAL_DR PUSH_MULT EVAL_MAX_S SEAMS \
+             START_S END_S SPEED AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT BF16 BF16_FORCE \
+             MUJOCO_GL PYTHONPATH MUJOCO_PLAYGROUND_LOCAL_DIR CUDA_VISIBLE_DEVICES; do
+      [[ -n "${!v+x}" ]] && printf 'export %s=%q\n' "$v" "${!v}"
+    done
+  } > "$RUN/run.env"
+fi
+echo "training" > "$RUN/run_state"   # training -> trained -> done (resume_unfinished.sh)
 
 # ---------------------------------------------------------------------------
 # 0b) Organizer obs spec: compile it into the env's training layout. The
@@ -103,6 +173,12 @@ if [[ -n "${KIT_SPEC:-}" ]]; then
   export OBS_SPEC="$RUN/obs_spec_train.json"
 elif [[ -n "${OBS_SPEC:-}" ]]; then
   echo "!! OBS_SPEC is set without KIT_SPEC; unset it or set KIT_SPEC"; exit 1
+fi
+# Warm start across input layouts: a width change fails at load, but two
+# layouts of the SAME width load silently and train on the wrong meaning
+# (rehearsal 11 Dec: runbook job 2 warm-started a kit run without KIT_SPEC).
+if [[ -n "$INIT_CKPT" ]]; then
+  ( cd "$REPO" && "$PY" robots/obs_spec.py warmcheck "$INIT_CKPT" "${OBS_SPEC:-}" "$ROBOT" ) || exit 1
 fi
 stamp "start robot=$ROBOT kit=${KIT_SPEC:-none}"
 
@@ -138,10 +214,15 @@ PREP_ARGS=(--input_csv="$CLIP" --out_dir="$RUN"
            --start_s="${START_S:-0}" --speed="${SPEED:-1.0}")
 [[ -n "${END_S:-}" ]] && PREP_ARGS+=(--end_s="$END_S")
 [[ "${FORCE:-0}" == 1 ]] && PREP_ARGS+=(--force)
-( cd "$MJP_DIR" && "$PY" "$HERE/prep_motion.py" "${PREP_ARGS[@]}" ) || {
-  echo "!! prep/lint failed; see $RUN/lint.json. Fix the slice or set FORCE=1."
-  exit 2
-}
+if [[ -n "${RESUME_RUN:-}" && -f "$RUN/ref.npz" && -f "$RUN/lint.json" ]]; then
+  # The checkpoints were trained on THIS ref.npz; never regenerate it mid-run.
+  echo "== resume: keeping existing $RUN/ref.npz (prep skipped)"
+else
+  ( cd "$MJP_DIR" && "$PY" "$HERE/prep_motion.py" "${PREP_ARGS[@]}" ) || {
+    echo "!! prep/lint failed; see $RUN/lint.json. Fix the slice or set FORCE=1."
+    exit 2
+  }
+fi
 REF="$RUN/ref.npz"
 # Eval/render episode = clip length minus a small margin, capped at
 # EVAL_MAX_S (default 20 s; 0 = no cap, for full-song tests).
@@ -177,23 +258,77 @@ echo "== DR=$DR_LABEL PUSH_MULT=${PUSH_MULT:-} eval_episode=${EP_SECS}s seams=${
 ENV_OV="{\"trajectory_path\": \"$REF\""
 [[ "${NO_SE:-0}" == 1 ]] && ENV_OV+=", \"has_state_estimation\": false"
 ENV_OV+="}"
-TRAIN_ARGS=(--env="$ENV_ID" --device="$DEVICE" --seed="$SEED"
-            --logdir="$RUN/train"
-            --env_overrides="$ENV_OV"
-            --overrides="{\"max_iterations\": $ITERS, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
-[[ -n "$INIT_CKPT" ]] && TRAIN_ARGS+=(--resume_path="$INIT_CKPT")
+train_args() {  # $1 = iterations to run, $2 = --resume_path ("" = scratch)
+  TRAIN_ARGS=(--env="$ENV_ID" --device="$DEVICE" --seed="$SEED"
+              --logdir="$RUN/train"
+              --env_overrides="$ENV_OV"
+              --overrides="{\"max_iterations\": $1, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
+  [[ -n "$2" ]] && TRAIN_ARGS+=(--resume_path="$2")
+  [[ "${BF16:-0}" == 1 ]] && TRAIN_ARGS+=(--use_bfloat16)
+  return 0
+}
 
-stamp "train start ($ITERS iters, $NWORLD envs)"
-# Plain Playground trainer unless DR/PUSH_MULT ask for our in-memory hooks.
-TRAIN_LAUNCH=(-m mujoco_playground.rl.rsl_rl.train)
-if [[ "$DR_LABEL" != none || -n "${PUSH_MULT:-}" ]]; then
-  TRAIN_LAUNCH=("$HERE/train_hooks.py")
+# Auto-resume bookkeeping (opt-in). START_ITER = the iteration counter we
+# start from (0 scratch, the init checkpoint's for a warm start), stored once
+# so a resume after reboot knows where the run is supposed to end.
+RESUMING=0; [[ "${AUTO_RESUME:-0}" == 1 || -n "${RESUME_RUN:-}" ]] && RESUMING=1
+# A resume goes through train_hooks.py, which bypasses pypush.sh's own patch:
+# carry pypush's default x1.5 explicitly so the pushes stay the same.
+if [[ "$RESUMING" == 1 && "$PY" == *pypush.sh && -z "${PUSH_MULT:-}" ]]; then
+  export PUSH_MULT=1.5
 fi
-t0=$(date +%s)
-( cd "$MJP_DIR" && DR="$DR" "$PY" "${TRAIN_LAUNCH[@]}" "${TRAIN_ARGS[@]}" )
-t1=$(date +%s)
-TRAIN_S=$((t1 - t0))
-echo "== train wall time: ${TRAIN_S}s for $ITERS iters"
+if [[ "$RESUMING" == 1 && ! -f "$RUN/start_iter" ]]; then
+  if [[ -n "$INIT_CKPT" ]]; then
+    ( cd "$MJP_DIR" && "$PY" "$HERE/resume.py" iter "$INIT_CKPT" ) > "$RUN/start_iter"
+  else
+    echo 0 > "$RUN/start_iter"
+  fi
+fi
+
+if [[ "${BF16:-0}" == 1 && "$DEVICE" != cuda* ]]; then
+  echo "== BF16=1 on DEVICE=$DEVICE: train.py only autocasts on a bf16 CUDA GPU -> no effect"
+fi
+if [[ "${BF16:-0}" == 1 && "${AUTO_RESUME:-0}" == 1 ]]; then
+  echo "!! BF16=1 + AUTO_RESUME=1: a resume reloads a checkpoint, the case that"
+  echo "!! diverged in the bf16 A/B. Check value loss after any resume."
+fi
+stamp "train start ($ITERS iters, $NWORLD envs${BF16:+, bf16=$BF16}${RESUME_RUN:+, resume})"
+TRAIN_S=0; RESUMES=0
+while :; do
+  FROM="$INIT_CKPT"; LEFT="$ITERS"; FULL=0
+  if [[ "$RESUMING" == 1 ]]; then
+    # "<newest loadable ckpt of this run|-> <iterations still missing>"
+    P=""; LEFT=""
+    read -r P LEFT < <(cd "$MJP_DIR" && "$PY" "$HERE/resume.py" plan "$RUN" "$(cat "$RUN/start_iter")" "$ITERS") || true
+    [[ "$LEFT" =~ ^[0-9]+$ ]] || { echo "!! pipeline/resume.py plan failed on $RUN"; exit 3; }
+    if [[ "$P" != - ]]; then FROM="$P"; FULL=1; fi
+    if [[ "$LEFT" == 0 ]]; then echo "== training already complete ($P)"; break; fi
+    [[ "$FULL" == 1 ]] && echo "== resume from $FROM: $LEFT iterations left (critic kept)"
+  fi
+  train_args "$LEFT" "$FROM"
+  # Plain Playground trainer unless DR/PUSH_MULT/full resume need our hooks.
+  TRAIN_LAUNCH=(-m mujoco_playground.rl.rsl_rl.train)
+  if [[ "$DR_LABEL" != none || -n "${PUSH_MULT:-}" || "$FULL" == 1 ]]; then
+    TRAIN_LAUNCH=("$HERE/train_hooks.py")
+  fi
+  t0=$(date +%s); rc=0
+  ( cd "$MJP_DIR" && DR="$DR" RESUME_FULL="$FULL" "$PY" "${TRAIN_LAUNCH[@]}" "${TRAIN_ARGS[@]}" ) || rc=$?
+  TRAIN_S=$(( TRAIN_S + $(date +%s) - t0 ))
+  [[ "$rc" == 0 ]] && break
+  # Off by default: exactly the old behaviour (set -e would have exited here).
+  if [[ "${AUTO_RESUME:-0}" != 1 || "$rc" == 130 || "$rc" == 143 ]]; then
+    echo "!! trainer exited with rc=$rc"; exit "$rc"
+  fi
+  RESUMES=$((RESUMES + 1))
+  if (( RESUMES > ${AUTO_RESUME_MAX:-3} )); then
+    echo "!! trainer failed $RESUMES times (last rc=$rc); giving up. Resume later: pipeline/resume_run.sh $RUN"
+    exit "$rc"
+  fi
+  echo "!! trainer exited rc=$rc; auto-resume $RESUMES/${AUTO_RESUME_MAX:-3} in ${AUTO_RESUME_WAIT:-60}s"
+  sleep "${AUTO_RESUME_WAIT:-60}"
+done
+echo trained > "$RUN/run_state"
+echo "== train wall time: ${TRAIN_S}s for $ITERS iters (this process; auto-resumes: $RESUMES)"
 stamp "train done"
 
 # Low-pass / target clamp are part of the trained policy: every later step
@@ -282,5 +417,6 @@ fi
   "end_s=${END_S:-}" "speed=${SPEED:-1.0}" "iters=$ITERS" "init=${INIT_CKPT:+warm}" \
   "branch=$BRANCH" "commit=$COMMIT" "device=$DEVICE" "nworld=$NWORLD" \
   "train_s=$TRAIN_S" "eval_s=$EVAL_S" "dr=$DR_LABEL" "push_mult=${PUSH_MULT:-}" \
-  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" || echo "!! report failed; see log"
+  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" "bf16=${BF16:-0}" "resumes=$RESUMES${RESUME_RUN:+ +run}" || echo "!! report failed; see log"
+echo done > "$RUN/run_state"
 echo "== done."

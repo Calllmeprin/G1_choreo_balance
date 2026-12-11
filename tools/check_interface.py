@@ -81,7 +81,7 @@ def _diff_joint_order(ours: list[str], theirs: list[str]) -> dict:
 
 def _cmp_per_joint(rep: Report, section: str, key: str, ours: list[float],
                    ours_names: list[str], theirs: Any, theirs_names: list[str] | None,
-                   tol: float):
+                   tol: float, rel: float = 0.0):
   if theirs is None:
     rep.add(section, "NOT GIVEN", f"{key}")
     return
@@ -94,14 +94,16 @@ def _cmp_per_joint(rep: Report, section: str, key: str, ours: list[float],
   ours_by = dict(zip(ours_names, ours))
   bad = []
   for n, v in zip(names, theirs):
-    if n in ours_by and abs(ours_by[n] - float(v)) > tol:
+    # rel: published gains are rounded (99.1 for 99.098...); that is no mismatch.
+    if n in ours_by and abs(ours_by[n] - float(v)) > max(tol, rel * abs(ours_by[n])):
       bad.append(f"{n}: ours {ours_by[n]:.4g} vs {float(v):.4g}")
   if bad:
     rep.add(section, "MISMATCH", f"{key} differs on {len(bad)} joint(s): "
             + "; ".join(bad[:6]) + (" ..." if len(bad) > 6 else ""),
             f"update robots/<robot>.yaml (and the Playground device) to the kit's {key}")
   else:
-    rep.add(section, "OK", f"{key} matches on all shared joints (tol {tol})")
+    rep.add(section, "OK", f"{key} matches on all shared joints (tol {tol}"
+            + (f", rel {rel:g})" if rel else ")"))
 
 
 def check(robot: robot_config.RobotConfig, spec: dict,
@@ -142,7 +144,8 @@ def check(robot: robot_config.RobotConfig, spec: dict,
   for key, attr in (("default_joint_pos", "default_joint_pos"), ("kp", "kp"),
                     ("kd", "kd"), ("effort_limit", "effort_limit")):
     _cmp_per_joint(rep, sec, key, getattr(robot, attr), ours_names,
-                   _given(spec, key), theirs_names, tol)
+                   _given(spec, key), theirs_names, tol,
+                   rel=GAIN_REL_TOL if key in ("kp", "kd", "effort_limit") else 0.0)
 
   # --- Timing --------------------------------------------------------------
   sec = "Timing"
@@ -261,7 +264,45 @@ def check(robot: robot_config.RobotConfig, spec: dict,
     v = _given(spec, "onnx", key)
     rep.add(sec, "INFO" if v is not None else "NOT GIVEN",
             f"onnx.{key}" + (f" = {v} (checked by tools/validate_onnx.py)" if v is not None else ""))
+  _soften_adapter_items(rep, robot, spec)
   return rep
+
+
+GAIN_REL_TOL = 0.01   # 1 %: kits publish rounded gains
+# MISMATCH lines that robots/obs_spec.py + tools/onnx_io_adapter.py turn into
+# Gather/Mul/Add inside the ONNX. Physics (gains, rate, joint set, action dim)
+# is never softened.
+_ADAPTER_PREFIXES = ("same joints, different order", "default_joint_pos differs",
+                     "action_scale differs",
+                     "action type: ours joint_position_offset, kit joint_position_absolute",
+                     "actor obs width", "kit term '", "our term '", "term order differs",
+                     "inputs name", "inputs shape", "outputs name", "outputs shape")
+
+
+def _soften_adapter_items(rep: Report, robot: robot_config.RobotConfig, spec: dict) -> None:
+  """If the kit compiles (obs_spec.resolve), adapter-handled MISMATCHes become ADAPTER.
+
+  Before this, Prince's 10:00 check told him to 'update robots/<robot>.yaml'
+  or 'retrain' for a different default pose / action scale / term order that
+  the plan handles EXPORT ONLY in 15 s (rehearsal 11 Dec, fake kit V1).
+  """
+  if not spec.get("observations"):
+    return
+  try:
+    plan = obs_spec.resolve(spec, robot, "<check_interface>")
+  except Exception as e:  # pylint: disable=broad-except
+    rep.add("Obs plan (robots/obs_spec.py)", "INFO",
+            f"kit does not compile, mismatches stay as they are: {e}"[:400])
+    return
+  verdict = ("EXPORT ONLY (existing checkpoints)" if not plan.retrain_needed
+             else "RETRAIN with KIT_SPEC")
+  n = 0
+  for i in rep.items:
+    if i["status"] == "MISMATCH" and i["msg"].startswith(_ADAPTER_PREFIXES):
+      i["status"], i["fix"] = "ADAPTER", f"handled inside the ONNX by the adapter; plan: {verdict}"
+      n += 1
+  rep.add("Obs plan (robots/obs_spec.py)", "INFO",
+          f"kit compiles: {verdict}; {n} item(s) marked ADAPTER are not to be fixed by hand")
 
 
 def main(argv: list[str] | None = None) -> int:

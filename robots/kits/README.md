@@ -72,6 +72,8 @@ variant), another control rate, torque actions, a quantity no term computes
 | `rehearsal/A_g1_23_reorder_scales.yaml` | g1_23 | export-only | term order, names, joint order by type, scales, default pose 0, action scale 0.25, ignored term |
 | `rehearsal/B_g1_23_no_se_gravity_history.yaml` | g1_23 | retrain | no lin vel / anchor pos, + projected gravity, split command, history 4 term-major, clip |
 | `rehearsal/C_r1_frame_major_quat_abs.yaml` | r1 | retrain | frame-major history 2 newest-first, reversed joints, xyzw quat, qpos, absolute action |
+| `rehearsal/D_g1_23_split_command_v1.yaml` | g1_23 | export-only | fake starter kit V1 (`tools/rehearsal/`): `command` split into ref_joint_pos + ref_joint_vel, Unitree-like default pose, uniform action scale 0.25 |
+| `rehearsal/E_r1_frame_major_newest_xyzw_opset17.yaml` | r1 | retrain | fake starter kit V2: history 3 frame-major newest-first, xyzw, qpos, absolute, dynamic batch, opset 17 (adapter down-converts 18 -> 17) |
 
 `tools/test_obs_spec.py` checks each one against an independent model of the
 kit's conventions (physics -> kit vector vs physics -> our vector).
