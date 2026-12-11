@@ -161,3 +161,19 @@ A policy trained only on one dance may exceed drift or joint-limit thresholds on
 that shows what to add to training, it is not a tool fault.
 
 Do not commit generated clips: they are LAFAN1-derived (CC BY-NC-ND, team use only) and the repo is public.
+
+## Keyframes -> clip (keyframes.py)
+
+Write poses by joint name in YAML (see the module docstring), then
+
+```
+python tools/safety/keyframes.py build poses.yaml --robot-profile robots/profiles/g1_23.yaml \
+    --train-xml <bundle>/g1_23_scene.xml --n-bodies 30 --out out_dir
+python tools/safety/keyframes.py blend a.npz b.npz --blend-s 1.5 ... --out out/x.npz
+```
+
+`build` writes `ref.npz` (50 fps, same format as the training references), `ref.csv` (30 fps pipeline layout,
+g1_23 only), and `report.json` (lint of both). Unspecified joints hold their previous value; unknown joint names and
+values outside the hard limits are errors; pelvis height is automatic (feet stay on the floor).
+Measured with the dance policy: standing and a 0.3 rad arm raise are survived; arm swings of 1.0 rad or more within
+1.5 s make a dance-only policy fall (0.8 to 1.0 s). A new clip needs its own training run (pipeline/new_clip.sh).
