@@ -299,13 +299,61 @@ class RolloutLog:
   tilt_deg: list = dataclasses.field(default_factory=list)
   base_z: list = dataclasses.field(default_factory=list)
   torso_err: list = dataclasses.field(default_factory=list)
+  xy_err: list = dataclasses.field(default_factory=list)    # pelvis xy vs ref, m
+  travel: list = dataclasses.field(default_factory=list)    # pelvis xy from start, m
   pushes: int = 0
+  # values drawn for this seed when the scenario gives [lo, hi] ranges
+  params: dict = dataclasses.field(default_factory=dict)
+  fall_phase: str = ""   # stage phase (hold_in/ramp_in/clip/ramp_out/hold) at a fall
+  fall_time_s: float | None = None
 
   def arrays(self) -> dict:
     """numpy views of the per-step lists (empty arrays if nothing logged)."""
     return {k: np.asarray(getattr(self, k), float)
             for k in ("q", "qd", "tau", "self_contacts", "nonfoot_ground",
-                      "action", "target", "tilt_deg", "base_z", "torso_err")}
+                      "action", "target", "tilt_deg", "base_z", "torso_err",
+                      "xy_err", "travel")}
+
+
+# ============================================================================
+# Per-seed sampling of perturbations given as ranges.
+# ============================================================================
+SAMPLED_SCALARS = ("friction_scale", "mass_scale", "torso_payload_kg",
+                   "push_scale", "obs_noise_scale")
+SAMPLED_PER_JOINT = ("kp_scale", "kd_scale")
+
+
+def _is_range(v) -> bool:
+  return isinstance(v, (list, tuple)) and len(v) == 2
+
+
+def resolve_scenario(sc: dict, seed: int, nj: int, decim: int) -> tuple[dict, dict]:
+  """Draws this seed's values for fields given as [lo, hi] ranges.
+
+  friction_scale, mass_scale, torso_payload_kg, push_scale, obs_noise_scale:
+  one uniform value per rollout. kp_scale, kd_scale: one uniform value per
+  joint (motors differ). latency_steps_episode [lo, hi] (control steps): one
+  fixed delay per rollout, in physics-step resolution (unlike latency_steps,
+  which is re-drawn every control step). Fixed (scalar) fields pass through.
+  Returns (resolved scenario, {param: value drawn}) for the sensitivity table.
+  """
+  rng = np.random.default_rng([seed, 7919])   # independent of the rollout rng
+  out, params = dict(sc), {}
+  for k in SAMPLED_SCALARS:
+    if _is_range(sc.get(k)):
+      out[k] = float(rng.uniform(*sc[k]))
+      params[k] = out[k]
+  for k in SAMPLED_PER_JOINT:
+    if _is_range(sc.get(k)):
+      v = rng.uniform(sc[k][0], sc[k][1], size=nj)
+      out[k] = v
+      params[k + "_mean"] = float(v.mean())
+  if _is_range(sc.get("latency_steps_episode")):
+    lo, hi = sc["latency_steps_episode"]
+    n = int(rng.integers(int(round(lo * decim)), int(round(hi * decim)) + 1))
+    out["latency_steps"] = [n / decim, n / decim]
+    params["latency_steps"] = n / decim   # caller converts to ms
+  return out, params
 
 
 # ============================================================================
@@ -315,10 +363,13 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
             session, seconds: float | None = None) -> RolloutLog:
   rng = np.random.default_rng(seed)
   prof = assets.profile
-  sm = build_model(assets, sc, cfg.get("foot_bodies", ["ankle_roll"]))
-  model, data = sm.model, sm.data
   ctrl_dt, sim_dt = prof["control_dt_s"], prof["sim_dt_s"]
   decim = int(round(ctrl_dt / sim_dt))
+  sc, params = resolve_scenario(sc, seed, len(prof["joints"]), decim)
+  if "latency_steps" in params:
+    params["latency_ms"] = params.pop("latency_steps") * ctrl_dt * 1000.0
+  sm = build_model(assets, sc, cfg.get("foot_bodies", ["ankle_roll"]))
+  model, data = sm.model, sm.data
   default = np.array(prof["default_pose"]["joint_pos"], float)
   scale = np.array(prof["action_scale"], float)
   nj = len(prof["joints"])
@@ -329,7 +380,7 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
   ctx = _Ctx(sm=sm, motion=mo, default=default, anchor_name=anchor_name,
              last_action=np.zeros(nj))
   log = RolloutLog(scenario=name, seed=seed, ctrl_dt=ctrl_dt, sim_dt=sim_dt,
-                   steps_planned=steps)
+                   steps_planned=steps, params=params)
   term_cfg = cfg["termination"]
 
   # --- initial state: reference frame 0, or default stance at its xy/heading ---
@@ -347,6 +398,7 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     data.qpos[sm.qadr] = mo["joint_pos"][0]
     data.qvel[sm.vadr] = mo["joint_vel"][0]
   mujoco.mj_forward(model, data)
+  start_xy = data.xpos[sm.pelvis][:2].copy()
 
   # --- policy I/O ---------------------------------------------------------------
   in_name = session.get_inputs()[0].name
@@ -477,6 +529,9 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     log.base_z.append(float(data.xpos[sm.pelvis][2]))
     ra = mo["body_pos_w"][tn, sm.ref_idx[anchor_name]]
     log.torso_err.append(float(np.linalg.norm(data.xpos[sm.anchor] - ra)))
+    rp = mo["body_pos_w"][tn, sm.ref_idx[pel]]
+    log.xy_err.append(float(np.linalg.norm(data.xpos[sm.pelvis][:2] - rp[:2])))
+    log.travel.append(float(np.linalg.norm(data.xpos[sm.pelvis][:2] - start_xy)))
     log.steps_done = t + 1
 
     reason = ""
@@ -500,6 +555,11 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
           break
     if reason:
       log.fell, log.fall_reason = True, f"{reason} at {log.steps_done * ctrl_dt:.2f} s"
+      log.fall_time_s = log.steps_done * ctrl_dt
+      if "phase" in mo:
+        from tools.safety import stage  # pylint: disable=g-import-not-at-top
+        log.fall_phase = stage.phase_at(mo, t)
+        log.fall_reason += f" ({log.fall_phase})"
       break
   return log
 

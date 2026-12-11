@@ -29,6 +29,7 @@ The exit code is 0 for PASS, 1 for FAIL and 2 for bad input. The run writes `rep
 | `--scenarios a,b` `--quick` `--seconds N` | Run a subset, use 1 seed each, or cut the clip |
 | `--config my.yaml` `--set k.path=value` | Override thresholds or scenarios (see below) |
 | `--plugins my_checks.py` | Extra checks (see "Extending") |
+| `--workers N` `--seeds N` | Run a scenario's seeds in N processes (Linux/macOS; ignored on Windows) / override every scenario's seed count |
 
 ## What it checks
 
@@ -48,10 +49,17 @@ The exit code is 0 for PASS, 1 for FAIL and 2 for bad input. The run writes `rep
 | Pelvis tilt / pelvis height | ≤ 60° / ≥ 0.40 m |
 | Self-collision / non-foot ground contact | ≤ 2 % / 0 % of time |
 | PD target past the joint range, torque peak, torso tracking error, raw \|a\| | INFO only |
+| Pelvis xy drift from the reference (max / at the end), distance travelled from the start vs the stage radius | INFO until we know the stage size |
 
 **Scenarios** (`default.yaml`; `n` = optional, so it prints WARN and never fails the gate):
 
 `nominal` · `push_1x` (training pushes, 5 seeds, ≥ 80 % must survive) · `push_2x` (n) · `latency_1`, `latency_rand_1_2` (1–2 control steps, re-drawn every step at 5 ms resolution) · `latency_2` (n) · `obs_noise` (the training noise ×1) · `gains_low/high` (kp and kd ×0.8 / ×1.2) · `friction_low/high` (×0.5 / ×1.5) · `mass_heavy/light` (×1.1 + 1 kg on the torso / ×0.9) · `clip_targets` (targets clamped to the joint range, plus push ×1) · `official_model` (Unitree's `unitree_mujoco` MJCF with its own meshes, collisions, joint friction and damping, and PD computed in Python into torque motors) · `official_push_1x` (n) · `start_from_default` (n: starts from the default stance, not from reference frame 0) · `combined` (n: everything at once).
+
+**Stage show** (`stage_*`): the clip is wrapped as it would run on stage. The robot stands in the default pose for 1 s, blends into the first frame over 2 s, dances, blends back to the default stance over 2 s, and has to hold it for 5 s (`tools/safety/stage.py`, the blends are FK of the training model, so the reference never teleports). Falls are labelled with the phase (`hold_in / ramp_in / clip / ramp_out / hold`). `stage_nominal` is required. `stage_dr` and `stage_dr_push_1x` (n, 40 seeds) draw per seed: friction ×0.5–1.25, torso payload −1…+3 kg, kp and kd ×0.85–1.15 per joint, one fixed action latency of 0–20 ms, plus the training obs noise. These ranges are our guesses for the venue until the organizers say more.
+
+**Which factor makes it fall:** any of `friction_scale, mass_scale, torso_payload_kg, push_scale, obs_noise_scale, kp_scale, kd_scale` can be `[lo, hi]` instead of a number (drawn per seed), and `latency_steps_episode: [lo, hi]` draws one fixed delay per seed. The report then adds "Where and why it falls": falls per third of each range, strongest factor first, e.g. `friction_scale 0.5-0.75: 9/14 | 0.75-1: 2/13 | 1-1.25: 1/13`. It is a one-factor view of a joint random draw; confirm the factor with a scenario that varies only it.
+
+**Reference motion check** (no policy): `tools/safety/check_motion.py --robot g1_23 --train_xml ... --motion ref.npz` poses every frame and lists self-penetrations deeper than 5 mm and joint angles past the range. Run it on every new clip (keyframe, blend, retarget) before training.
 
 ## Changing the criteria on 15 Dec (no code)
 
@@ -98,3 +106,16 @@ The tests (`python -m pytest tools/safety -v`) also prove that the gate fails a 
 What this means for training: the 20 s dance policies are safe as they are. **Latency** is the weak spot on both robots, and the walk policy (the long clip) is not robust. Action delay / latency randomization in training (the robustness thread) should fix both. Then re-run this gate.
 
 Not tested: a real Windows run (the code is plain Python with `os.path`, no fork/signals), `r1_26` (no 26-joint training MJCF bundle on this machine; the `official_*` scenarios SKIP there because Unitree's R1 file has no head joints), the real robot.
+
+## Results on 2026-12-11 with the stage show (CPU only, `--workers 4`)
+
+Same four policies as the bundles we have (`g1_23_mjcf/`, `r1_mjcf/`, `r1_26_mjcf/`, the 1210 walk zip). No `--unitree_mujoco` on this machine, so the `official_*` rows SKIP. Times are wall clock for all scenarios.
+
+| Policy | Verdict | `stage_dr` survival | `stage_dr_push_1x` survival | New findings |
+|---|---|---|---|---|
+| G1-23 dance1 20 s | **PASS** | 39/40 | 37/40 | Holds the stance at the end in all but 1–2 seeds (falls in `hold`). Strongest factor under push: latency 13–20 ms (3/19 fell, 0/21 below) |
+| R1 dance1 20 s | **FAIL** | 39/40 | 36/40 | `stage_nominal` fails: started from the default stance, the policy leans ~5° and walks off (0.7 m during the 3 s lead-in, 1.66 m off the reference 1 s into the dance), with the right ankle pitch 0.24 rad into its stop at the switch to the clip |
+| R1_26 dance1 20 s | **FAIL** | 39/40 | 32/40 | Same walk-off, smaller: 0.64 m drift in `stage_nominal` (gate 0.5 m) |
+| G1-23 walk1 261 s | **FAIL** | 28/40 | 18/40 | Falls cluster at 86–113 s of the clip; latency 13–20 ms → 10/19 fell vs 2/21 below 13 ms |
+
+What to do: R1 has never seen the default stance in training (the clip starts mid-pose), so pad the training clip with 1–2 s of default standing blended into the first frame and out of the last one, or randomize the start pose, then re-run `stage_nominal`. For all robots, put action latency 0–20 ms in training randomization (it is the top factor for the G1 dance and the walk).
