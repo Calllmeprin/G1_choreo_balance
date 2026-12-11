@@ -119,3 +119,5 @@ Same four policies as the bundles we have (`g1_23_mjcf/`, `r1_mjcf/`, `r1_26_mjc
 | G1-23 walk1 261 s | **FAIL** | 28/40 | 18/40 | Falls cluster at 86–113 s of the clip; latency 13–20 ms → 10/19 fell vs 2/21 below 13 ms |
 
 What to do: R1 has never seen the default stance in training (the clip starts mid-pose), so pad the training clip with 1–2 s of default standing blended into the first frame and out of the last one, or randomize the start pose, then re-run `stage_nominal`. For all robots, put action latency 0–20 ms in training randomization (it is the top factor for the G1 dance and the walk).
+
+**Training on a staged clip** (the fix for R1's walk-off): `python tools/safety/stage.py --robot r1 --train_xml r1_scene.xml --motion ref.npz --out ref_staged.npz` writes the stand → blend → clip → blend → stand clip as a ref.npz with the same keys and widths (plus `phase`), velocities included. On the R1 dance1 clip it adds no self-collision frames (`check_motion.py`: 98 before and after); the feet slide 5–9 cm during the 2 s blends while the stance width changes.

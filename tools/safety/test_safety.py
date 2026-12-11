@@ -265,3 +265,19 @@ def test_check_motion_runs_on_reference():
   r = check_motion.check_motion(os.path.join(BUNDLE, "g1_23_scene.xml"), _prof(),
                                 dict(np.load(os.path.join(BUNDLE, "ref.npz"))))
   assert r["frames"] > 0 and 0.0 <= r["collision_frac"] <= 1.0
+
+
+def test_stage_cli_writes_training_clip(tmp_path):
+  _need_bundle()
+  from tools.safety import stage  # pylint: disable=g-import-not-at-top
+  out = str(tmp_path / "staged.npz")
+  assert stage.main(["--robot", "g1_23", "--train_xml",
+                     os.path.join(BUNDLE, "g1_23_scene.xml"), "--motion",
+                     os.path.join(BUNDLE, "ref.npz"), "--out", out,
+                     "--seconds", "2"]) == 0
+  src, st = np.load(os.path.join(BUNDLE, "ref.npz")), np.load(out)
+  for k in src.files:
+    assert k in st.files
+    if k != "fps":
+      assert st[k].shape[1:] == src[k].shape[1:], k
+  assert np.isfinite(st["body_ang_vel_w"]).all()

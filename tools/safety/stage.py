@@ -19,10 +19,16 @@ differences.
 
 from __future__ import annotations
 
+import os
+import sys
+
 import mujoco
 import numpy as np
 
-from tools.safety import sim
+if __name__ == "__main__":   # run as a script: make `tools` importable
+  sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+      os.path.abspath(__file__)))))
+from tools.safety import sim  # pylint: disable=wrong-import-position
 
 
 def _smoothstep(n: int) -> np.ndarray:
@@ -38,6 +44,20 @@ def _slerp(q0: np.ndarray, q1: np.ndarray, t: float) -> np.ndarray:
   mujoco.mju_subQuat(dq, q1, q0)           # q1 = q0 * exp(dq)
   out[:] = q0
   mujoco.mju_quatIntegrate(out, dq, t)
+  return out
+
+
+def _ang_vel_w(quat: np.ndarray, dt: float) -> np.ndarray:
+  """World angular velocity [T, B, 3] from body quats by forward differences."""
+  T, B, _ = quat.shape
+  out = np.zeros((T, B, 3))
+  dq, mat = np.zeros(3), np.zeros(9)
+  for t in range(T - 1):
+    for b in range(B):
+      mujoco.mju_subQuat(dq, quat[t + 1, b], quat[t, b])   # local frame of t
+      mujoco.mju_quat2Mat(mat, quat[t, b])
+      out[t, b] = mat.reshape(3, 3) @ dq / dt
+  out[-1] = out[-2] if T > 1 else 0.0
   return out
 
 
@@ -151,7 +171,7 @@ def staged_motion(motion: dict, train_xml: str, prof: dict, stage: dict,
     lv[n_pre:n_pre + T] = motion["body_lin_vel_w"][:T]
     out["body_lin_vel_w"] = lv
   if "body_ang_vel_w" in motion:
-    av = np.zeros_like(out["body_pos_w"])
+    av = _ang_vel_w(out["body_quat_w"], dt)
     av[n_pre:n_pre + T] = motion["body_ang_vel_w"][:T]
     out["body_ang_vel_w"] = av
   if "fps" in motion:
@@ -168,3 +188,51 @@ def phase_at(motion: dict, step: int) -> str:
   if ph is None:
     return "clip"
   return PHASES[int(ph[min(step, len(ph) - 1)])]
+
+
+def main(argv=None) -> int:
+  """Writes a staged clip as a new ref.npz, e.g. to TRAIN on it.
+
+    python tools/safety/stage.py --robot r1 --train_xml r1_scene.xml \
+        --motion ref.npz --out ref_staged.npz --hold_in_s 1 --ramp_in_s 2 \
+        --ramp_out_s 2 --hold_s 3
+
+  Then check it with tools/safety/check_motion.py before training. The output
+  has the same keys as the input plus `phase` (0..4 per frame).
+  """
+  import argparse  # pylint: disable=g-import-not-at-top
+  import yaml  # pylint: disable=g-import-not-at-top
+  p = argparse.ArgumentParser(description=main.__doc__,
+                              formatter_class=argparse.RawDescriptionHelpFormatter)
+  p.add_argument("--robot")
+  p.add_argument("--profile")
+  p.add_argument("--train_xml", required=True)
+  p.add_argument("--motion", required=True)
+  p.add_argument("--out", required=True)
+  p.add_argument("--seconds", type=float, help="cut the clip first")
+  for k, v in (("hold_in_s", 1.0), ("ramp_in_s", 2.0), ("ramp_out_s", 2.0),
+               ("hold_s", 5.0)):
+    p.add_argument(f"--{k}", type=float, default=v)
+  a = p.parse_args(argv)
+  repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+  path = a.profile or os.path.join(repo, "robots", "profiles", f"{a.robot}.yaml")
+  with open(path, encoding="utf-8") as f:
+    prof = yaml.safe_load(f)
+  mo = dict(np.load(a.motion))
+  nj_in = mo["joint_pos"].shape[1]
+  mo = sim.load_motion(a.motion, len(prof["joints"]))
+  out = staged_motion(mo, a.train_xml, prof,
+                      {k: getattr(a, k) for k in ("hold_in_s", "ramp_in_s",
+                                                  "ramp_out_s", "hold_s")},
+                      seconds=a.seconds)
+  # keep the input's joint count (an r1 clip stays 24 wide for r1 training)
+  out["joint_pos"], out["joint_vel"] = out["joint_pos"][:, :nj_in], out["joint_vel"][:, :nj_in]
+  np.savez(a.out, **out)
+  T0 = mo["joint_pos"].shape[0]
+  print(f"wrote {a.out}: {T0} -> {out['joint_pos'].shape[0]} frames "
+        f"({out['joint_pos'].shape[0] * prof['control_dt_s']:.1f} s), keys {sorted(out)}")
+  return 0
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())
