@@ -472,6 +472,12 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     data.qpos[sm.root_q + 3:sm.root_q + 7] = r_quat
     data.qpos[sm.qadr] = mo["joint_pos"][0]
     data.qvel[sm.vadr] = mo["joint_vel"][0]
+    # A clip that starts mid-motion (a slice, a remix) also gives the pelvis its
+    # reference velocity; free-joint angular velocity is in the body frame.
+    if "body_lin_vel_w" in mo and "body_ang_vel_w" in mo:
+      pi = sm.ref_idx[pel]
+      data.qvel[sm.root_v:sm.root_v + 3] = mo["body_lin_vel_w"][0, pi]
+      data.qvel[sm.root_v + 3:sm.root_v + 6] = quat_to_mat(r_quat).T @ mo["body_ang_vel_w"][0, pi]
   mujoco.mj_forward(model, data)
   start_xy = data.xpos[sm.pelvis][:2].copy()
 

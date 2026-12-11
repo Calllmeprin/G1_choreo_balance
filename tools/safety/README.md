@@ -142,3 +142,22 @@ For `r1_26`, Unitree's R1 file welds the head (meshes on `torso_link`, mass lump
 ## Before every upload: `tools/pre_submit.py`
 
 One command that runs `validate_onnx.py`, `check_interface.py` (with `--spec`), this safety gate, `check_motion.py` and source checks (git clean and pushed, no credentials, no motion/weight files or files over 25 MB tracked in the public repo, README and requirements present, `git archive` zip builds), prints the SHA-256 of the ONNX and the time left to the round's deadline, and lists what only people can check. Nothing is uploaded, tagged or pushed. Exit 0 = no FAIL. See the module docstring for the command line; `--skip_sim` runs everything except the simulation in about 5 s.
+
+## Test motion set (motion_tools.py, motion_set.py)
+
+`motion_tools.py` edits reference clips (ref.npz, 50 fps) without retraining: `slice_clip`, `chain`
+(yaw/xy alignment plus smoothstep/slerp blend), `repeat`, `time_scale`, and `lint_clip`
+(FK match, joint range, speeds, tilt, pelvis height, foot below floor, step jumps, self-collision).
+Body poses are recomputed by FK of the training MJCF, so the file format equals the source.
+
+```
+python tools/safety/motion_set.py --robot g1_23 --bundle <bundle dir> --out <dir>
+```
+
+builds four categories: `chain_remix`, `fast_switch` + `fast_x1_5`, `long_dance_x5` (+ `long_walk` for G1),
+and `push` (scenarios only). It writes `manifest.md` with lint metrics and the gate command per clip.
+For `r1_26` use the 24-joint `r1` clips (the gate pads the head joints).
+A policy trained only on one dance may exceed drift or joint-limit thresholds on remix/long clips:
+that shows what to add to training, it is not a tool fault.
+
+Do not commit generated clips: they are LAFAN1-derived (CC BY-NC-ND, team use only) and the repo is public.
