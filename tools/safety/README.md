@@ -121,3 +121,16 @@ Same four policies as the bundles we have (`g1_23_mjcf/`, `r1_mjcf/`, `r1_26_mjc
 What to do: R1 has never seen the default stance in training (the clip starts mid-pose), so pad the training clip with 1–2 s of default standing blended into the first frame and out of the last one, or randomize the start pose, then re-run `stage_nominal`. For all robots, put action latency 0–20 ms in training randomization (it is the top factor for the G1 dance and the walk).
 
 **Training on a staged clip** (the fix for R1's walk-off): `python tools/safety/stage.py --robot r1 --train_xml r1_scene.xml --motion ref.npz --out ref_staged.npz` writes the stand → blend → clip → blend → stand clip as a ref.npz with the same keys and widths (plus `phase`), velocities included. On the R1 dance1 clip it adds no self-collision frames (`check_motion.py`: 98 before and after); the feet slide 5–9 cm during the 2 s blends while the stance width changes.
+
+## Official Unitree model (2026-12-11, `unitree_mujoco` @ 1eb6642)
+
+`git clone --depth 1 https://github.com/unitreerobotics/unitree_mujoco` then pass `--unitree_mujoco <dir>`.
+
+| Policy | `official_model` | `official_push_1x` (10 seeds) | `official_stage` | `official_stage_dr` (20) | torso err, train → official |
+|---|---|---|---|---|---|
+| G1-23 dance1 | PASS | 10/10 | PASS | 20/20 | 3.8 → 4.0 cm |
+| R1 dance1 | PASS | 10/10 | **FAIL** (drift 0.66 m) | 19/20, drift up to 1.18 m | 4.7 → 8.3 cm |
+| R1_26 dance1 | SKIP (official R1 file has no head joints) | SKIP | SKIP | SKIP | - |
+| G1-23 walk1 | PASS | 9/10 (fall at 88 s) | not run | not run | 7.2 → 8.1 cm |
+
+The official model changes little for G1-23. R1 tracks about twice as badly on it, and the stand-start walk-off seen on the training model shows up there too, so it is the policy, not our training MJCF.
