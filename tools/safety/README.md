@@ -130,7 +130,7 @@ What to do: R1 has never seen the default stance in training (the clip starts mi
 |---|---|---|---|---|---|
 | G1-23 dance1 | PASS | 10/10 | PASS | 20/20 | 3.8 → 4.0 cm |
 | R1 dance1 | PASS | 10/10 | **FAIL** (drift 0.66 m) | 19/20, drift up to 1.18 m | 4.7 → 8.3 cm |
-| R1_26 dance1 | SKIP (official R1 file has no head joints) | SKIP | SKIP | SKIP | - |
+| R1_26 dance1 | PASS | 10/10 | **FAIL** (drift 0.71 m) | 19/20, drift up to 1.38 m | 4.4 → 6.7 cm |
 | G1-23 walk1 | PASS | 9/10 (fall at 88 s) | not run | not run | 7.2 → 8.1 cm |
 
-The official model changes little for G1-23. R1 tracks about twice as badly on it, and the stand-start walk-off seen on the training model shows up there too, so it is the policy, not our training MJCF.
+For `r1_26`, Unitree's R1 file welds the head (meshes on `torso_link`, mass lumped in), so `sim._add_missing_joints` rebuilds `head_pitch_link`/`head_yaw_link` with the training model's hinge, mass and inertia, moves the head meshes onto them, takes their mass off the torso (total mass unchanged, 28.94 kg) and adds torque motors. The official model changes little for G1-23. R1 tracks about twice as badly on it, and the stand-start walk-off seen on the training model shows up there too, so it is the policy, not our training MJCF.

@@ -137,6 +137,79 @@ def _add_training_imu(spec: "mujoco.MjSpec", train_model: mujoco.MjModel) -> Non
                   objtype=mujoco.mjtObj.mjOBJ_SITE, objname="safety_imu")
 
 
+def _add_missing_joints(spec: "mujoco.MjSpec", train_model: mujoco.MjModel,
+                        joints: list, effort: dict) -> list:
+  """Gives the official model the policy joints it welds (R1 head for r1_26).
+
+  Unitree's R1 file fixes the head to the torso: its head meshes hang off
+  torso_link and their mass is lumped into it. For every policy joint the
+  official file lacks, this recreates the training model's body chain
+  (pose, mass, inertia, hinge axis/range/armature/damping/friction), moves
+  the official geoms whose mesh has the body's name onto the new body, takes
+  the moved mass off the old parent, and adds a torque motor. Returns the
+  joint names added.
+  """
+  have = {j.name for j in spec.joints}
+  missing = [j for j in joints if j not in have]
+  added = []
+  for jn in missing:
+    tj = train_model.joint(jn)
+    tb = train_model.body(tj.bodyid[0])
+    parent_name = train_model.body(tb.parentid[0]).name
+    try:
+      parent = spec.body(parent_name)
+    except Exception:  # pylint: disable=broad-except
+      parent = None
+    if parent is None:
+      raise ValueError(f"official model has no body {parent_name} for {jn}")
+    body = parent.add_body(name=tb.name, pos=tb.pos.copy(), quat=tb.quat.copy())
+    body.mass = float(tb.mass[0])
+    body.ipos = tb.ipos.copy()
+    body.iquat = tb.iquat.copy()
+    body.inertia = tb.inertia.copy()
+    body.explicitinertial = True
+    dof = tj.dofadr[0]
+    body.add_joint(name=jn, type=mujoco.mjtJoint.mjJNT_HINGE, axis=tj.axis.copy(),
+                   range=tj.range.copy(), limited=mujoco.mjtLimited.mjLIMITED_TRUE,
+                   armature=float(train_model.dof_armature[dof]),
+                   damping=float(train_model.dof_damping[dof]),
+                   frictionloss=float(train_model.dof_frictionloss[dof]))
+    # Move the official geoms of this link (mesh named like the body).
+    off = None
+    anc = spec.body(parent_name)
+    for g in list(spec.geoms):
+      if g.meshname == tb.name and g.parent is not None:
+        if off is None:
+          off = g.parent
+        body.add_geom(type=g.type, meshname=g.meshname, rgba=g.rgba.copy(),
+                      contype=g.contype, conaffinity=g.conaffinity, group=g.group,
+                      density=0.0,
+                      pos=_rel_pos(train_model, tb.id, off.name, g.pos))
+        spec.delete(g)
+    # The official file lumps the head mass into the link that held the meshes.
+    holder = off or anc
+    if holder.mass > body.mass:
+      holder.mass = holder.mass - body.mass
+    spec.add_actuator(name=jn.replace("_joint", ""), target=jn,
+                      trntype=mujoco.mjtTrn.mjTRN_JOINT,
+                      ctrlrange=[-effort[jn], effort[jn]],
+                      ctrllimited=mujoco.mjtLimited.mjLIMITED_TRUE)
+    added.append(jn)
+  return added
+
+
+def _rel_pos(train_model, body_id: int, holder_name: str, pos) -> np.ndarray:
+  """Geom position given in `holder`'s frame -> in body `body_id`'s frame.
+
+  Uses the training model's zero pose; all bodies on these chains have
+  identity rotations in the R1 files.
+  """
+  d = mujoco.MjData(train_model)
+  mujoco.mj_kinematics(train_model, d)
+  h = train_model.body(holder_name).id
+  return (d.xpos[h] + quat_to_mat(d.xquat[h]) @ np.asarray(pos)) - d.xpos[body_id]
+
+
 def build_model(assets: Assets, sc: dict, foot_patterns: list) -> SimModel:
   prof = assets.profile
   joints = prof["joints"]
@@ -153,6 +226,8 @@ def build_model(assets: Assets, sc: dict, foot_patterns: list) -> SimModel:
     for s in list(spec.sensors):
       spec.delete(s)
     _add_training_imu(spec, train_model)
+    _add_missing_joints(spec, train_model, joints,
+                        dict(zip(joints, prof["effort_limit_Nm"])))
     model = spec.compile()
   else:
     model = mujoco.MjModel.from_xml_path(assets.train_xml)

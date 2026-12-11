@@ -281,3 +281,24 @@ def test_stage_cli_writes_training_clip(tmp_path):
     if k != "fps":
       assert st[k].shape[1:] == src[k].shape[1:], k
   assert np.isfinite(st["body_ang_vel_w"]).all()
+
+
+def test_official_r1_gets_head_joints():
+  """Unitree's R1 file welds the head; r1_26 needs it back (UNITREE_MUJOCO=dir)."""
+  root = os.environ.get("UNITREE_MUJOCO")
+  r1_26 = os.environ.get("SAFETY_TEST_R1_26_XML")
+  if not root or not r1_26:
+    pytest.skip("set UNITREE_MUJOCO and SAFETY_TEST_R1_26_XML")
+  import mujoco  # pylint: disable=g-import-not-at-top
+  from tools.safety import sim  # pylint: disable=g-import-not-at-top
+  with open(os.path.join(REPO, "robots", "profiles", "r1_26.yaml"), encoding="utf-8") as f:
+    prof = yaml.safe_load(f)
+  spec = mujoco.MjSpec.from_file(os.path.join(root, "unitree_robots", "r1", "scene.xml"))
+  before = spec.compile().body_mass.sum()
+  added = sim._add_missing_joints(spec, mujoco.MjModel.from_xml_path(r1_26), prof["joints"],
+                                  dict(zip(prof["joints"], prof["effort_limit_Nm"])))
+  m = spec.compile()
+  assert added == ["head_pitch_joint", "head_yaw_joint"]
+  assert abs(m.body_mass.sum() - before) < 1e-6
+  for j in added:
+    m.joint(j)
