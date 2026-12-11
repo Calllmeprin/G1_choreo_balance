@@ -37,7 +37,13 @@
 #   BF16=1       opt-in: bfloat16 autocast for the PPO update (train.py
 #                --use_bfloat16; sim + rollout stay fp32). Measured 11 Dec on
 #                g23 walk1: +11% steps/s at 4096 envs, +51% with NWORLD=16384.
-#                Policy quality NOT checked yet. No-op without a bf16 GPU.
+#                No-op without a bf16 GPU.
+#                !! NEVER with a warm start (3rd arg INIT_CKPT): GPU A/B 11 Dec
+#                fine-tuning a trained policy with bf16 diverged on both seeds
+#                (value loss 2.5e9 at iter 2, NaN, survival 0; fp32 = 1.000),
+#                for only ~13% speed. See docs/gpu_tuning.md sec 6 (PR #4).
+#                new_clip.sh refuses BF16=1 + INIT_CKPT unless BF16_FORCE=1.
+#                Scratch-run quality is also unverified.
 #   AUTO_RESUME=1  opt-in: if the trainer dies (CUDA error, OOM kill, NaN...),
 #                restart it from the newest LOADABLE checkpoint of this run,
 #                actor+critic+optimizer+iteration (pipeline/resume.py), up to
@@ -68,6 +74,14 @@ INIT_CKPT="${3:-}"
 # scratch run that the timing log would still label "warm".
 if [[ -n "$INIT_CKPT" && ! -f "$INIT_CKPT" ]]; then
   echo "!! checkpoint not found: $INIT_CKPT"; exit 1
+fi
+# bf16 + warm start diverged in the 11 Dec GPU A/B (value loss 2.5e9, NaN,
+# survival 0 on both seeds). Refuse it before any work is done.
+if [[ "${BF16:-0}" == 1 && -n "$INIT_CKPT" && "${BF16_FORCE:-0}" != 1 ]]; then
+  echo "!! BF16=1 with a warm start (INIT_CKPT) diverges: value loss 2.5e9 -> NaN,"
+  echo "!! survival 0 in the 11 Dec A/B (docs/gpu_tuning.md sec 6). Drop BF16=1."
+  echo "!! (BF16_FORCE=1 overrides, for experiments only)"
+  exit 1
 fi
 # NO_SE=1 builds a 154-wide actor input; every checkpoint trained with the
 # default env is 160 wide, so loading it fails on a shape mismatch.
@@ -133,7 +147,7 @@ if [[ -z "${RESUME_RUN:-}" ]]; then
     printf 'RESUME_CWD=%q\n' "$PWD"   # relative KIT_SPEC/SEAMS resolve from here
     for v in MJP_DIR PY DEVICE NWORLD SAVE_EVERY SEED NO_SE EXPORT ROBOT FORCE MONITOR \
              MONITOR_EVERY KIT_SPEC TOOLS_PY DR EVAL_DR PUSH_MULT EVAL_MAX_S SEAMS \
-             START_S END_S SPEED AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT BF16 \
+             START_S END_S SPEED AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT BF16 BF16_FORCE \
              MUJOCO_GL PYTHONPATH MUJOCO_PLAYGROUND_LOCAL_DIR CUDA_VISIBLE_DEVICES; do
       [[ -n "${!v+x}" ]] && printf 'export %s=%q\n' "$v" "${!v}"
     done
@@ -273,6 +287,10 @@ fi
 
 if [[ "${BF16:-0}" == 1 && "$DEVICE" != cuda* ]]; then
   echo "== BF16=1 on DEVICE=$DEVICE: train.py only autocasts on a bf16 CUDA GPU -> no effect"
+fi
+if [[ "${BF16:-0}" == 1 && "${AUTO_RESUME:-0}" == 1 ]]; then
+  echo "!! BF16=1 + AUTO_RESUME=1: a resume reloads a checkpoint, the case that"
+  echo "!! diverged in the bf16 A/B. Check value loss after any resume."
 fi
 stamp "train start ($ITERS iters, $NWORLD envs${BF16:+, bf16=$BF16}${RESUME_RUN:+, resume})"
 TRAIN_S=0; RESUMES=0
