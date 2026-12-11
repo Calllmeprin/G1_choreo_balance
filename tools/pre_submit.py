@@ -234,8 +234,10 @@ def step_motion(args) -> list:
     return [Item("SKIP", "motion", "reference motion self-collision", "needs simulation inputs")]
   rc, text = _run([sys.executable, os.path.join(HERE, "safety", "check_motion.py"), "--robot",
                    args.robot, "--train_xml", args.train_xml, "--motion", args.motion])
+  keep = [l.strip() for l in text.splitlines()
+          if l.startswith(("self-collision", "joint angles")) or "~" in l][:3]
   return [Item("PASS" if rc == 0 else "WARN", "motion", "check_motion.py (self-collision, joint range)",
-               _tail(text, 3))]
+               " | ".join(keep) or _tail(text, 3))]
 
 
 def tracked_files(repo: str) -> list:

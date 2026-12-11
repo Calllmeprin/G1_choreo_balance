@@ -134,3 +134,11 @@ What to do: R1 has never seen the default stance in training (the clip starts mi
 | G1-23 walk1 | PASS | 9/10 (fall at 88 s) | not run | not run | 7.2 → 8.1 cm |
 
 For `r1_26`, Unitree's R1 file welds the head (meshes on `torso_link`, mass lumped in), so `sim._add_missing_joints` rebuilds `head_pitch_link`/`head_yaw_link` with the training model's hinge, mass and inertia, moves the head meshes onto them, takes their mass off the torso (total mass unchanged, 28.94 kg) and adds torque motors. The official model changes little for G1-23. R1 tracks about twice as badly on it, and the stand-start walk-off seen on the training model shows up there too, so it is the policy, not our training MJCF.
+
+## Latency margin (2026-12-11)
+
+`latency_1_5` (30 ms) and `latency_1_75` (35 ms) join `latency_1` (20 ms) and `latency_2` (40 ms) so the margin can be read off. G1-23 dance and R1 dance survive every seed up to 35 ms and fall at 40 ms (R1 at 0.9 s with a ~4 Hz ankle oscillation, action-rate rms ×4; G1 at the single-leg lift at 13.9 s, where joint speed reaches 18 rad/s against 10 at 35 ms). The G1-23 walk survives up to 20 ms only. `tools/pre_submit.py` prints this as "latency margin" and warns below 40 ms. Fix: randomize action delay 0 to 2 control steps (and observation delay 0 to 1) in training.
+
+## Before every upload: `tools/pre_submit.py`
+
+One command that runs `validate_onnx.py`, `check_interface.py` (with `--spec`), this safety gate, `check_motion.py` and source checks (git clean and pushed, no credentials, no motion/weight files or files over 25 MB tracked in the public repo, README and requirements present, `git archive` zip builds), prints the SHA-256 of the ONNX and the time left to the round's deadline, and lists what only people can check. Nothing is uploaded, tagged or pushed. Exit 0 = no FAIL. See the module docstring for the command line; `--skip_sim` runs everything except the simulation in about 5 s.
