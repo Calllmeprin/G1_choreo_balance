@@ -177,3 +177,35 @@ g1_23 only), and `report.json` (lint of both). Unspecified joints hold their pre
 values outside the hard limits are errors; pelvis height is automatic (feet stay on the floor).
 Measured with the dance policy: standing and a 0.3 rad arm raise are survived; arm swings of 1.0 rad or more within
 1.5 s make a dance-only policy fall (0.8 to 1.0 s). A new clip needs its own training run (pipeline/new_clip.sh).
+
+## One tool, two threshold profiles (Prince's self-check merged, 11 Dec)
+
+Prince's `safety_check.py` (README of 10 Dec) and this gate are now one tool.
+The rollouts are the same code; only the criteria differ.
+
+| Flag | Scenarios | Thresholds |
+|---|---|---|
+| `--threshold_profile ness` (default) | `default.yaml` (18 scenarios) | as above; nothing changed |
+| `--threshold_profile prince` | push sweep: one scenario per `--push_scales` (default 0,1,2) × `--episodes` (default 10) | `profiles/prince.yaml`: target jump ≤ 0.5 rad/step, limit overshoot ≤ 0.02 rad (≤ 0.01 with no push = FAIL), startup jump ≤ 0.5, joint speed ≤ 20 rad/s placeholder, torque sat ≤ 5 % (FAIL); survival 100 % at ≤ 1×, ≥ 90 % above. Jump/overshoot/speed are **WARN** levels → verdict "PASS with warnings" |
+| `--threshold_profile both` | both, one after the other | exit 1 if either profile FAILs |
+
+Prince's own command line still works (`--xml` = `--train_xml`; `--push_scales`/`--episodes` imply the prince profile):
+
+```bash
+python tools/safety_check.py --xml g1_23_mjcf/g1_23_scene.xml --profile g1_23_mjcf/g1_23.yaml \
+  --onnx g1_23_mjcf/policy.onnx --motion g1_23_mjcf/ref.npz --push_scales 0,1,2 --episodes 30 --out_dir results/
+```
+
+Extra outputs in `--out_dir`: `report_prince.md/.json`, `summary.json` (verdict, "PASS with warnings", worst metric per scenario, per profile) and `episodes.csv` (one row per rollout, every metric, as in his script).
+New check `startup_jump_max`: the largest target jump in the first 0.1 s, **including** the jump from the start pose to the first target. It is INFO in the ness profile.
+Two intentional differences from his script, both stricter: a fall uses the full training terminations, and torque saturation is the worst joint's fraction of time.
+
+## Opt-in robustness scenarios: state estimator and control timing
+
+`--config tools/safety/extra_estimator.yaml` and `--config tools/safety/extra_timing.yaml` add optional scenarios. They only WARN and never change the gate. Use `--scenarios` to run just them. The keys are documented in each file:
+
+- **Estimator / obs noise:** for each obs term, `obs_bias`, `obs_drift` (random walk), `obs_scale_err`, `obs_delay_steps`, `obs_noise_terms` + `obs_noise_dist: gaussian`. Example: `base_lin_vel` from leg odometry, or `motion_anchor_pos_b` with a mocap or odometry position error.
+- **Timing:** `control_hz` (policy rate; the reference keeps real time), `ctrl_jitter_ms`, `ctrl_drop_prob` (missed tick, old target held), and `sim_dt_s` (1 ms physics so sub-5 ms jitter and 60 Hz are exact).
+
+Measured 11 Dec (CPU, dance1 20 s; numbers in `RESULTS_1211.md`): both G1-23 and R1 survive every scenario in both files. Their breaking points are a **0.8 m/s** constant `base_lin_vel` bias and **60 %** dropped ticks. Anchor-position bias up to 0.4 m, 25–80 Hz control, 10 ms jitter and 40 % drops still survive, with a higher torso error.
+These results come from simulation only: no motor or bus dynamics are modelled, so they are an optimistic bound.

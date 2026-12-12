@@ -5,6 +5,9 @@ One `rollout()` = one run of the reference clip, logging what the checks need
 the end of the clip or a fall. Perturbations come from a scenario dict (see
 default.yaml): pushes, action latency, obs noise, kp/kd, friction, mass, the
 starting pose, and the model (training MJCF or Unitree's official one).
+Opt-in extras: state-estimator errors per obs term (bias / drift / scale /
+delay / gaussian noise, see extra_estimator.yaml) and control timing (policy
+rate != 50 Hz, tick jitter, dropped ticks, finer physics; extra_timing.yaml).
 
 Observation = the training env's actor terms (MuJoCo Playground
 G1WholeBodyTracking), in the order listed in the robot profile
@@ -66,7 +69,8 @@ class Assets:
   official_xml: str | None # unitree_mujoco scene, or None
   motion: dict             # ref.npz arrays
   onnx_path: str
-  obs_terms: list          # [[name, dim], ...] matching the ONNX input width
+  obs_terms: list          # [[name, dim(, history, clip_min, clip_max)], ...]
+                           # matching the ONNX input width
   train_body_names: list   # body names of the training model (npz indexing)
 
 
@@ -88,6 +92,34 @@ def pick_obs_terms(profile: dict, width: int) -> list:
       return [[n, int(d)] for n, d in terms]
   raise ValueError(f"no observation layout in the profile has width {width}; "
                    f"profile dims {obs.get('dims')}")
+
+
+def obs_terms_from_train_spec(path: str, nj: int) -> list:
+  """Terms of an OBS_SPEC training layout (obs_spec_train.json or obs_plan.json).
+
+  That is the layout policy_train_layout.onnx takes (robots/obs_spec.py,
+  pipeline/export_policy.py --kit_spec): per-term history (oldest..newest,
+  term by term) and raw-unit clipping, exactly what the Playground env built.
+  """
+  import json  # pylint: disable=g-import-not-at-top
+  with open(path, encoding="utf-8") as f:
+    d = json.load(f)
+  d = d.get("train", d)          # obs_plan.json wraps it in {"train": ...}
+  if d.get("num_joints") not in (None, nj):
+    raise ValueError(f"{path}: compiled for {d['num_joints']} joints, profile has {nj}")
+  sizes = {"command": 2 * nj, "motion_anchor_pos_b": 3, "motion_anchor_ori_b": 6,
+           "base_lin_vel": 3, "base_ang_vel": 3, "joint_pos_rel": nj,
+           "joint_vel": nj, "last_action": nj, "projected_gravity": 3,
+           "base_quat": 4, "ref_joint_pos": nj, "ref_joint_vel": nj,
+           "joint_pos_abs": nj}
+  out = []
+  for t in d["actor_terms"]:
+    if t["name"] not in OBS_TERMS:
+      raise ValueError(f"{path}: obs term {t['name']!r} not implemented in"
+                       " tools/safety/sim.py OBS_TERMS")
+    out.append([t["name"], sizes[t["name"]], int(t.get("history") or 0),
+                t.get("clip_min"), t.get("clip_max")])
+  return out
 
 
 # ============================================================================
@@ -231,7 +263,8 @@ def build_model(assets: Assets, sc: dict, foot_patterns: list) -> SimModel:
     model = spec.compile()
   else:
     model = mujoco.MjModel.from_xml_path(assets.train_xml)
-  model.opt.timestep = prof["sim_dt_s"]
+  # sim_dt_s: finer physics for the timing scenarios (sub-5 ms jitter).
+  model.opt.timestep = float(sc.get("sim_dt_s", prof["sim_dt_s"]))
 
   # --- index policy joints / actuators by name -------------------------------
   qadr = np.array([model.jnt_qposadr[model.joint(j).id] for j in joints])
@@ -332,6 +365,14 @@ OBS_TERMS: dict[str, Callable] = {
     "joint_pos_rel": lambda c: c.sm.data.qpos[c.sm.qadr] - c.default,
     "joint_vel": lambda c: c.sm.data.qvel[c.sm.vadr],
     "last_action": lambda c: c.last_action,
+    # extra terms of an organizer spec (Playground ness-obsspec mdp.py)
+    "projected_gravity": lambda c: quat_to_mat(c.sm.data.xquat[c.sm.pelvis]).T
+                                   @ np.array([0.0, 0.0, -1.0]),
+    "base_quat": lambda c: (lambda q: -q if q[0] < 0 else q)(
+        np.array(c.sm.data.xquat[c.sm.pelvis], float)),
+    "ref_joint_pos": lambda c: c.motion["joint_pos"][c.t],
+    "ref_joint_vel": lambda c: c.motion["joint_vel"][c.t],
+    "joint_pos_abs": lambda c: c.sm.data.qpos[c.sm.qadr],
 }
 
 
@@ -381,6 +422,8 @@ class RolloutLog:
   params: dict = dataclasses.field(default_factory=dict)
   fall_phase: str = ""   # stage phase (hold_in/ramp_in/clip/ramp_out/hold) at a fall
   fall_time_s: float | None = None
+  q0: np.ndarray | None = None     # joint pos at t=0 (startup jump check)
+  ticks_dropped: int = 0           # control ticks skipped (ctrl_drop_prob)
 
   def arrays(self) -> dict:
     """numpy views of the per-step lists (empty arrays if nothing logged)."""
@@ -431,6 +474,106 @@ def resolve_scenario(sc: dict, seed: int, nj: int, decim: int) -> tuple[dict, di
   return out, params
 
 
+def _per_term(value, dim: int) -> np.ndarray:
+  """Scalar or per-element list -> (dim,) array."""
+  return np.broadcast_to(np.asarray(value, float), (dim,)).astype(float)
+
+
+class _EstimatorError:
+  """State-estimator error model applied to obs terms (opt-in, per scenario).
+
+  Scenario keys, each a mapping {obs term: value}; value = scalar or per-element
+  list. Order: true value -> delay -> scale -> + bias + drift -> + noise.
+    obs_delay_steps   term seen N control ticks late (estimator lag)
+    obs_scale_err     multiplied (1.1 = 10 % over-estimate)
+    obs_bias          constant offset of this size, random sign per element
+                      and per seed (e.g. base_lin_vel 0.2 m/s; motion_anchor_pos_b
+                      0.1 m = odometry / mocap position error seen in the body frame)
+    obs_drift         random walk, std per sqrt(second) (bias grows ~ sqrt(t))
+    obs_noise_terms   extra white noise amplitude, on top of obs_noise_scale
+    obs_noise_dist    uniform (+-amp, like training) or gaussian (std = amp)
+  Uses its own random stream, so scenarios without these keys are unchanged.
+  """
+
+  KEYS = ("obs_delay_steps", "obs_scale_err", "obs_bias", "obs_drift",
+          "obs_noise_terms")
+
+  def __init__(self, sc: dict, seed: int, dt: float):
+    self.sc = {k: dict(sc.get(k) or {}) for k in self.KEYS}
+    self.active = any(self.sc.values())
+    self.dist = sc.get("obs_noise_dist", "uniform")
+    if self.dist not in ("uniform", "gaussian"):
+      raise ValueError(f"obs_noise_dist {self.dist}: use uniform or gaussian")
+    self.rng = np.random.default_rng([seed, 101])
+    self.dt = dt
+    self.bias: dict = {}
+    self.drift: dict = {}
+    self.past: dict = {}
+
+  def known_terms(self) -> set:
+    return set().union(*[set(v) for v in self.sc.values()])
+
+  def __call__(self, term: str, v: np.ndarray) -> np.ndarray:
+    if not self.active or term not in self.known_terms():
+      return v
+    dim = v.shape[0]
+    n = int(self.sc["obs_delay_steps"].get(term, 0))
+    if n > 0:
+      buf = self.past.setdefault(term, [v.copy()] * (n + 1))
+      buf.append(v.copy())
+      del buf[0]
+      v = buf[0].copy()
+    if term in self.sc["obs_scale_err"]:
+      v = v * _per_term(self.sc["obs_scale_err"][term], dim)
+    if term in self.sc["obs_bias"]:
+      if term not in self.bias:
+        sign = self.rng.choice([-1.0, 1.0], size=dim)
+        self.bias[term] = sign * _per_term(self.sc["obs_bias"][term], dim)
+      v = v + self.bias[term]
+    if term in self.sc["obs_drift"]:
+      sig = _per_term(self.sc["obs_drift"][term], dim) * np.sqrt(self.dt)
+      self.drift[term] = self.drift.get(term, np.zeros(dim)) + self.rng.normal(0, 1, dim) * sig
+      v = v + self.drift[term]
+    if term in self.sc["obs_noise_terms"]:
+      amp = _per_term(self.sc["obs_noise_terms"][term], dim)
+      v = v + (self.rng.normal(0, 1, dim) * amp if self.dist == "gaussian"
+               else self.rng.uniform(-1, 1, dim) * amp)
+    return v
+
+
+def control_schedule(sc: dict, seed: int, duration_s: float, sim_dt: float,
+                     ctrl_dt: float) -> tuple[np.ndarray, np.ndarray, int]:
+  """Physics-step index of every control tick, which ticks are dropped, total steps.
+
+  Scenario keys (opt-in):
+    control_hz      policy rate (default 1/ctrl_dt = 50 Hz, the training rate)
+    ctrl_jitter_ms  each tick happens U(-x, +x) ms off its nominal time (no
+                    accumulation; resolution = sim_dt, so use sim_dt_s 0.001)
+    ctrl_drop_prob  probability a tick is missed: no policy call, the old
+                    target is held (a missed real-time deadline)
+  Default (none set) = exactly ticks k = t * ctrl_dt / sim_dt, as before.
+  """
+  rng = np.random.default_rng([seed, 202])
+  hz = float(sc.get("control_hz", 1.0 / ctrl_dt))
+  period = 1.0 / hz
+  total = int(round(duration_s / sim_dt))
+  n = max(1, int(round(duration_s / period)))
+  nominal = np.arange(n) * period
+  jit = float(sc.get("ctrl_jitter_ms", 0.0)) / 1000.0
+  if jit > 0:
+    nominal = nominal + rng.uniform(-jit, jit, size=n)
+    nominal[0] = 0.0
+  ticks = np.round(nominal / sim_dt).astype(int)
+  for i in range(1, n):                       # keep ticks strictly increasing
+    ticks[i] = max(ticks[i], ticks[i - 1] + 1)
+  keep = ticks < total
+  ticks = ticks[keep]
+  p = float(sc.get("ctrl_drop_prob", 0.0))
+  dropped = (rng.uniform(size=len(ticks)) < p) if p > 0 else np.zeros(len(ticks), bool)
+  dropped[0] = False                          # the first tick always runs
+  return ticks, dropped, total
+
+
 # ============================================================================
 # The rollout.
 # ============================================================================
@@ -438,25 +581,37 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
             session, seconds: float | None = None) -> RolloutLog:
   rng = np.random.default_rng(seed)
   prof = assets.profile
-  ctrl_dt, sim_dt = prof["control_dt_s"], prof["sim_dt_s"]
-  decim = int(round(ctrl_dt / sim_dt))
-  sc, params = resolve_scenario(sc, seed, len(prof["joints"]), decim)
+  ctrl_dt = prof["control_dt_s"]                # training control step = 1 ref frame
+  sc, params = resolve_scenario(sc, seed, len(prof["joints"]),
+                                int(round(ctrl_dt / prof["sim_dt_s"])))
   if "latency_steps" in params:
     params["latency_ms"] = params.pop("latency_steps") * ctrl_dt * 1000.0
   sm = build_model(assets, sc, cfg.get("foot_bodies", ["ankle_roll"]))
   model, data = sm.model, sm.data
+  sim_dt = float(model.opt.timestep)            # sim_dt_s override is in build_model
+  decim = ctrl_dt / sim_dt                      # physics steps per nominal control step
   default = np.array(prof["default_pose"]["joint_pos"], float)
   scale = np.array(prof["action_scale"], float)
   nj = len(prof["joints"])
   mo = assets.motion
   T = mo["joint_pos"].shape[0]
   steps = T - 1 if seconds is None else min(T - 1, int(seconds / ctrl_dt))
+  ticks, dropped, total_k = control_schedule(sc, seed, steps * ctrl_dt, sim_dt, ctrl_dt)
+  tick_dt = 1.0 / float(sc.get("control_hz", 1.0 / ctrl_dt))
   anchor_name = prof["bodies"]["anchor"]
   ctx = _Ctx(sm=sm, motion=mo, default=default, anchor_name=anchor_name,
              last_action=np.zeros(nj))
-  log = RolloutLog(scenario=name, seed=seed, ctrl_dt=ctrl_dt, sim_dt=sim_dt,
-                   steps_planned=steps, params=params)
+  log = RolloutLog(scenario=name, seed=seed, ctrl_dt=tick_dt, sim_dt=sim_dt,
+                   steps_planned=len(ticks), params=params)
   term_cfg = cfg["termination"]
+  est = _EstimatorError(sc, seed, tick_dt)
+  for t in est.known_terms():
+    if t not in OBS_TERMS:
+      raise ValueError(f"estimator error on unknown obs term {t!r}")
+
+  def frame_at(k: int) -> int:
+    """Reference frame at physics step k (the reference runs in real time)."""
+    return min(int(round(k * sim_dt / ctrl_dt)), T - 1)
 
   # --- initial state: reference frame 0, or default stance at its xy/heading ---
   pel = prof["bodies"]["root"]
@@ -472,33 +627,52 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     data.qpos[sm.root_q + 3:sm.root_q + 7] = r_quat
     data.qpos[sm.qadr] = mo["joint_pos"][0]
     data.qvel[sm.vadr] = mo["joint_vel"][0]
-    # A clip that starts mid-motion (a slice, a remix) also gives the pelvis its
-    # reference velocity; free-joint angular velocity is in the body frame.
+    # Root velocity of frame 0 too, as the training reset does
+    # (tracking/reset.py _teleport_to_reference): linear in world, angular in
+    # the body frame. Without it base_ang_vel/base_lin_vel start at 0.
     if "body_lin_vel_w" in mo and "body_ang_vel_w" in mo:
-      pi = sm.ref_idx[pel]
-      data.qvel[sm.root_v:sm.root_v + 3] = mo["body_lin_vel_w"][0, pi]
-      data.qvel[sm.root_v + 3:sm.root_v + 6] = quat_to_mat(r_quat).T @ mo["body_ang_vel_w"][0, pi]
+      ri = sm.ref_idx[pel]
+      data.qvel[sm.root_v:sm.root_v + 3] = mo["body_lin_vel_w"][0, ri]
+      data.qvel[sm.root_v + 3:sm.root_v + 6] = (
+          quat_to_mat(r_quat).T @ mo["body_ang_vel_w"][0, ri])
   mujoco.mj_forward(model, data)
   start_xy = data.xpos[sm.pelvis][:2].copy()
+  log.q0 = data.qpos[sm.qadr].copy()
 
   # --- policy I/O ---------------------------------------------------------------
   in_name = session.get_inputs()[0].name
   noise_scale = float(sc.get("obs_noise_scale", 0.0))
   noise_cfg = cfg.get("obs_noise", {})
 
+  hist_buf: dict = {}   # term -> list of past frames (oldest first)
+
   def build_obs() -> np.ndarray:
     parts = []
-    for term, dim in assets.obs_terms:
+    for spec_t in assets.obs_terms:
+      term, dim = spec_t[0], int(spec_t[1])
+      hist = int(spec_t[2]) if len(spec_t) > 2 else 0
       v = np.asarray(OBS_TERMS[term](ctx), float).reshape(-1)
       if v.shape[0] != dim:
         raise ValueError(f"obs term {term}: got {v.shape[0]} values, spec says {dim}")
+      v = est(term, v)
       amp = noise_scale * float(noise_cfg.get(term, 0.0))
       if amp > 0:
         v = v + rng.uniform(-amp, amp, size=dim)
+      if len(spec_t) > 3 and (spec_t[3] is not None or spec_t[4] is not None):
+        lo = -np.inf if spec_t[3] is None else np.asarray(spec_t[3], float)
+        hi = np.inf if spec_t[4] is None else np.asarray(spec_t[4], float)
+        v = np.clip(v, lo, hi)
+      if hist:
+        # reaf history: [t-H .. t]; at episode start every slot = first frame.
+        buf = hist_buf.setdefault(term, [v] * (hist + 1))
+        buf.append(v)
+        del buf[0]
+        v = np.concatenate(buf)
       parts.append(v)
     return np.concatenate(parts).astype(np.float32)[None]
 
   # --- latency: queue of (apply_at_physics_step, policy_step, target) ----------
+  # latency_steps are NOMINAL control steps (20 ms), whatever control_hz is.
   lat_lo, lat_hi = sc.get("latency_steps", [0, 0])
   queue: list = []
   applied_from = -1
@@ -512,6 +686,22 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
                      ("x", "y", "z", "roll", "pitch", "yaw")], float) * push_scale
   next_push = rng.uniform(*pcfg["interval_s"]) if push_scale > 0 else np.inf
   t_now = 0.0
+  # Opt-in scripted pushes (test-motion set, "balance" category):
+  #   push_schedule: [[t_s, vx, vy, vz, wroll, wpitch, wyaw], ...]
+  # world-frame root velocity deltas (m/s, rad/s) applied once at t_s, on top
+  # of (or instead of, with push_scale 0) the random training-style pushes.
+  sched = sorted([list(map(float, e)) for e in sc.get("push_schedule", [])])
+  for e in sched:
+    if len(e) != 7:
+      raise ValueError(f"push_schedule entry needs 7 numbers, got {e}")
+
+  def apply_push(dv: np.ndarray) -> None:
+    rq = data.qpos[sm.root_q + 3:sm.root_q + 7]
+    v = sm.root_v
+    data.qvel[v:v + 3] += dv[:3]
+    ang_w = quat_to_mat(rq) @ data.qvel[v + 3:v + 6] + dv[3:]
+    data.qvel[v + 3:v + 6] = quat_to_mat(rq).T @ ang_w
+    log.pushes += 1
 
   # --- contact bookkeeping -------------------------------------------------------
   bid = model.geom_bodyid
@@ -538,32 +728,36 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
 
   # ============================== main loop =====================================
   k = 0  # physics step counter
-  for t in range(steps):
-    ctx.t = t
-    # 1) observation -> action
-    o = build_obs()
-    if not np.all(np.isfinite(o)):
-      log.nonfinite += 1
-      log.nonfinite_where = log.nonfinite_where or f"obs at step {t}"
-      log.fell, log.fall_reason = True, "non-finite observation"
-      break
-    a = session.run(None, {in_name: o})[0].reshape(-1).astype(float)
-    if a.shape[0] != nj or not np.all(np.isfinite(a)):
-      log.nonfinite += 1
-      log.nonfinite_where = log.nonfinite_where or f"action at step {t}"
-      log.fell, log.fall_reason = True, "non-finite or wrong-size action"
-      break
-    ctx.last_action = a.copy()
-    new_target = default + scale * a
-    if sc.get("clip_targets", False):
-      # What a deploy wrapper / robot firmware may do: clamp targets to range.
-      new_target = np.clip(new_target, sm.lo, sm.hi)
-    delay = rng.uniform(lat_lo, lat_hi) if lat_hi > lat_lo else lat_lo
-    queue.append((k + int(round(delay * decim)), t, new_target))
-    log.action.append(a)
+  for t in range(len(ticks)):
+    k_next = int(ticks[t + 1]) if t + 1 < len(ticks) else total_k
+    ctx.t = frame_at(k)
+    # 1) observation -> action (skipped on a dropped tick: old target held)
+    if not dropped[t]:
+      o = build_obs()
+      if not np.all(np.isfinite(o)):
+        log.nonfinite += 1
+        log.nonfinite_where = log.nonfinite_where or f"obs at step {t}"
+        log.fell, log.fall_reason = True, "non-finite observation"
+        break
+      a = session.run(None, {in_name: o})[0].reshape(-1).astype(float)
+      if a.shape[0] != nj or not np.all(np.isfinite(a)):
+        log.nonfinite += 1
+        log.nonfinite_where = log.nonfinite_where or f"action at step {t}"
+        log.fell, log.fall_reason = True, "non-finite or wrong-size action"
+        break
+      ctx.last_action = a.copy()
+      new_target = default + scale * a
+      if sc.get("clip_targets", False):
+        # What a deploy wrapper / robot firmware may do: clamp targets to range.
+        new_target = np.clip(new_target, sm.lo, sm.hi)
+      delay = rng.uniform(lat_lo, lat_hi) if lat_hi > lat_lo else lat_lo
+      queue.append((k + int(round(delay * decim)), t, new_target))
+      log.action.append(a)
+    else:
+      log.ticks_dropped += 1
 
     # 2) physics substeps with PD (actuator or Python), latency and contacts
-    for _ in range(decim):
+    for _ in range(k_next - k):
       # newest action whose time has come wins (out-of-order ones are dropped)
       ready = [e for e in queue if e[0] <= k]
       if ready:
@@ -586,19 +780,15 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     log.target.append(target.copy())
 
     # 3) pushes: add a random root velocity every U(interval) s
-    t_now += ctrl_dt
+    t_now += tick_dt
     if t_now >= next_push:
-      dv = rng.uniform(ranges[:, 0], ranges[:, 1])
-      rq = data.qpos[sm.root_q + 3:sm.root_q + 7]
-      v = sm.root_v
-      data.qvel[v:v + 3] += dv[:3]
-      ang_w = quat_to_mat(rq) @ data.qvel[v + 3:v + 6] + dv[3:]
-      data.qvel[v + 3:v + 6] = quat_to_mat(rq).T @ ang_w
+      apply_push(rng.uniform(ranges[:, 0], ranges[:, 1]))
       next_push = t_now + rng.uniform(*pcfg["interval_s"])
-      log.pushes += 1
+    while sched and t_now >= sched[0][0]:
+      apply_push(np.asarray(sched.pop(0)[1:], float))
 
-    # 4) state checks and the training terminations (vs reference frame t+1)
-    tn = min(t + 1, T - 1)
+    # 4) state checks and the training terminations (vs the reference frame now)
+    tn = frame_at(k)
     if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
       log.nonfinite += 1
       log.nonfinite_where = log.nonfinite_where or f"sim state at step {t}"
@@ -616,7 +806,7 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     log.steps_done = t + 1
 
     reason = ""
-    in_grace = log.steps_done * ctrl_dt < float(sc.get("grace_s", 0.0))
+    in_grace = k * sim_dt < float(sc.get("grace_s", 0.0))
     if in_grace:
       # Start from default stance: the reference rules would fire at once.
       if data.xpos[sm.pelvis][2] < term_cfg["base_height_min_m"]:
@@ -635,11 +825,11 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
           reason = f"{model.body(b).name} height off reference"
           break
     if reason:
-      log.fell, log.fall_reason = True, f"{reason} at {log.steps_done * ctrl_dt:.2f} s"
-      log.fall_time_s = log.steps_done * ctrl_dt
+      log.fell, log.fall_reason = True, f"{reason} at {k * sim_dt:.2f} s"
+      log.fall_time_s = k * sim_dt
       if "phase" in mo:
         from tools.safety import stage  # pylint: disable=g-import-not-at-top
-        log.fall_phase = stage.phase_at(mo, t)
+        log.fall_phase = stage.phase_at(mo, tn)
         log.fall_reason += f" ({log.fall_phase})"
       break
   return log

@@ -84,6 +84,14 @@ class RobotConfig:
     return (self.raw.get("motion_csv") or {}).get("also_accept_robot")
 
   @property
+  def csv_root_scale(self) -> float:
+    """Leg-length ratio the Playground applies to the root of EVERY CSV it
+    converts for this robot (CSV_ROOT_SCALE; R1 0.7426/0.7919). Native CSVs
+    (already at this robot's size, e.g. tools/retarget output) must be
+    pre-divided by it; pipeline/prep_motion.py does that."""
+    return float((self.raw.get("motion_csv") or {}).get("root_scale", 1.0))
+
+  @property
   def control_hz(self) -> float:
     return float(self.raw["control_hz"])
 
@@ -297,6 +305,9 @@ def check_against_playground(cfg: RobotConfig, tol: float = 1e-9) -> list[str]:
   for g in groups:
     for n in mujoco_types.match_names(g.target_names_expr, dev.JOINT_NAMES):
       kp[n], kd[n], eff[n] = g.stiffness, g.damping, g.effort_limit
+  if abs(getattr(dev, "CSV_ROOT_SCALE", 1.0) - cfg.csv_root_scale) > 1e-4:
+    errs.append(f"motion_csv.root_scale {cfg.csv_root_scale} != Playground"
+                f" CSV_ROOT_SCALE {getattr(dev, 'CSV_ROOT_SCALE', 1.0)}")
   pg = {
       "default_joint_pos": list(dev.KNEES_BENT_JOINT_POS),
       "action_scale": list(dev.ACTION_SCALE_VECTOR),

@@ -88,6 +88,7 @@ motion_csv:
   root_quat_cols: 4         # x y z w
   # joint columns = nj, in `joints` order -> total = 7 + nj
   also_accept_robot: g1_29  # 36-column G1-29 CSVs: joints mapped by name; the Playground scales root position by 0.938 (leg length)
+  root_scale: 0.937745  # from playground CSV_ROOT_SCALE = 0.7426/0.7919 (pelvis-to-sole R1/G1); applied to the root of every CSV
 
 # Lint thresholds that depend on robot size (others are robot-independent).
 lint:

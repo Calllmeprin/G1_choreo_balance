@@ -1,0 +1,25 @@
+# Opt-in scenarios: control-rate and timing variation (task d, 11 Dec).
+#   --config tools/safety/extra_timing.yaml --scenarios rate_40hz,...
+# All optional (required: false): WARN only.
+#
+# The policy was trained at exactly 50 Hz (20 ms, 4 physics steps of 5 ms).
+# On the robot the loop may run at another rate, jitter, or miss deadlines.
+# Keys (tools/safety/sim.py control_schedule):
+#   control_hz      policy rate; the reference keeps real time (frame = t * 50)
+#   ctrl_jitter_ms  each tick U(-x, +x) ms off its nominal time
+#   ctrl_drop_prob  a tick is missed: no policy call, previous target held
+#   sim_dt_s        physics step (0.001 resolves sub-5 ms jitter and 60 Hz)
+# Note: action_rate / startup_jump are per CONTROL TICK, so at 60 Hz they are
+# naturally smaller and at 40 Hz larger than at 50 Hz.
+scenarios:
+  sim_1ms_nominal: {required: false, sim_dt_s: 0.001}            # baseline for the 1 ms ones
+  rate_40hz:       {required: false, control_hz: 40}
+  rate_45hz:       {required: false, control_hz: 45, sim_dt_s: 0.001}
+  rate_55hz:       {required: false, control_hz: 55, sim_dt_s: 0.001}
+  rate_60hz:       {required: false, control_hz: 60, sim_dt_s: 0.001}
+  jitter_2ms:      {required: false, seeds: 3, ctrl_jitter_ms: 2, sim_dt_s: 0.001}
+  jitter_5ms:      {required: false, seeds: 3, ctrl_jitter_ms: 5, sim_dt_s: 0.001}
+  drop_5pct:       {required: false, seeds: 3, ctrl_drop_prob: 0.05}
+  drop_20pct:      {required: false, seeds: 3, ctrl_drop_prob: 0.20}
+  timing_combined: {required: false, seeds: 3, control_hz: 45, ctrl_jitter_ms: 3,
+                    ctrl_drop_prob: 0.05, latency_steps: [0, 1], sim_dt_s: 0.001}

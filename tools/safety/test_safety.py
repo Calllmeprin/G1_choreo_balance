@@ -302,3 +302,124 @@ def test_official_r1_gets_head_joints():
   assert abs(m.body_mass.sum() - before) < 1e-6
   for j in added:
     m.joint(j)
+
+
+# 11 Dec: Prince's threshold profile, estimator errors, control timing.
+# ============================================================================
+def test_prince_profile_push_sweep():
+  cfg = config.load_config(profile="prince", push_scales=[0, 1, 2], episodes=7)
+  sc = cfg["scenarios"]
+  assert list(sc) == ["push_0x", "push_1x", "push_2x"]
+  assert all(s["seeds"] == 7 for s in sc.values())
+  # his levels: no push = limit overshoot 0.01 FAIL; <=1x = WARNs; >1x survival only
+  assert config.scenario_thresholds(cfg, sc["push_0x"])["joint_limit_margin_min_rad"] == -0.01
+  assert "joint_limit_margin_min" not in sc["push_0x"]["warn_only"]
+  assert "joint_limit_margin_min" in sc["push_1x"]["warn_only"]
+  assert sc["push_2x"]["min_survival"] == 0.9
+  assert config.scenario_thresholds(cfg, sc["push_2x"])["torque_sat_frac_max"] is None
+  assert cfg["thresholds"]["action_rate_max_rad"] == 0.5
+  assert cfg["thresholds"]["joint_vel_max_rad_s"] == 20.0
+  # the ness profile is untouched by the prince file
+  assert config.load_config()["thresholds"]["action_rate_max_rad"] == 1.2
+
+
+def test_warn_only_and_startup_jump():
+  prof = _prof()
+  cfg = config.load_config(profile="prince", push_scales=[1])
+  sc = cfg["scenarios"]["push_1x"]
+  thr = config.scenario_thresholds(cfg, sc)
+  nj = len(prof["joints"])
+  l = _log(prof)
+  l.q0 = np.array(prof["default_pose"]["joint_pos"], float)
+  a = np.zeros((200, nj))
+  a[0, 2] = 0.9 / prof["action_scale"][2]     # first target 0.9 rad off the start pose
+  l.action = a
+  res = checks.run_checks([l], thr, prof, sc, True)
+  assert _status(res, "startup_jump_max") == "WARN"          # WARN level, not FAIL
+  assert next(r for r in res if r.name == "startup_jump_max").value == pytest.approx(0.9)
+  # same jump with the warn level removed -> FAIL
+  res = checks.run_checks([l], thr, prof, sc, True, warn_only=[])
+  assert _status(res, "startup_jump_max") == "FAIL"
+
+
+def test_verdict_detail_pass_with_warnings():
+  from tools.safety import report  # pylint: disable=g-import-not-at-top
+  w = checks.Result("x", "WARN", 1.0, 0.5, "<=")
+  p = checks.Result("y", "PASS", 0.0, 0.5, "<=")
+  rows = [{"name": "s", "required": True, "results": [w, p]}]
+  assert report.verdict(rows, []) == "PASS"
+  assert report.verdict_detail(rows, [], "PASS") == "PASS with warnings"
+  assert report.verdict_detail([{"name": "s", "required": True, "results": [p]}],
+                               [], "PASS") == "PASS"
+
+
+def test_control_schedule():
+  pytest.importorskip("mujoco")
+  from tools.safety import sim  # pylint: disable=g-import-not-at-top
+  # default: exactly every 4 physics steps (unchanged behaviour)
+  ticks, drop, total = sim.control_schedule({}, 0, 2.0, 0.005, 0.02)
+  assert total == 400 and np.array_equal(ticks, np.arange(100) * 4) and not drop.any()
+  # 60 Hz on 1 ms physics: 120 ticks, ~16.7 ms apart
+  ticks, _, total = sim.control_schedule({"control_hz": 60}, 0, 2.0, 0.001, 0.02)
+  assert len(ticks) == 120 and total == 2000
+  assert set(np.diff(ticks)) <= {16, 17}
+  # jitter: strictly increasing, within +-3 ms of nominal
+  ticks, _, _ = sim.control_schedule({"ctrl_jitter_ms": 3}, 1, 2.0, 0.001, 0.02)
+  assert (np.diff(ticks) > 0).all()
+  assert np.abs(ticks - np.arange(100) * 20).max() <= 3
+  # drops: about the asked fraction, never the first tick
+  _, drop, _ = sim.control_schedule({"ctrl_drop_prob": 0.3}, 2, 20.0, 0.005, 0.02)
+  assert not drop[0] and 0.2 < drop.mean() < 0.4
+
+
+def test_estimator_error_model():
+  pytest.importorskip("mujoco")
+  from tools.safety import sim  # pylint: disable=g-import-not-at-top
+  v = np.array([1.0, 2.0, 3.0])
+  # nothing configured -> identity
+  assert np.array_equal(sim._EstimatorError({}, 0, 0.02)("base_lin_vel", v), v)  # pylint: disable=protected-access
+  # constant bias of the given size, same every step
+  e = sim._EstimatorError({"obs_bias": {"base_lin_vel": 0.2}}, 0, 0.02)  # pylint: disable=protected-access
+  b1, b2 = e("base_lin_vel", v) - v, e("base_lin_vel", v) - v
+  assert np.allclose(np.abs(b1), 0.2) and np.array_equal(b1, b2)
+  # other terms untouched
+  assert np.array_equal(e("base_ang_vel", v), v)
+  # scale + delay: value from 2 calls ago, times 0.5
+  e = sim._EstimatorError({"obs_scale_err": {"base_lin_vel": 0.5},  # pylint: disable=protected-access
+                           "obs_delay_steps": {"base_lin_vel": 2}}, 0, 0.02)
+  outs = [e("base_lin_vel", np.full(3, float(i))) for i in range(5)]
+  assert np.allclose(outs[4], 0.5 * 2.0) and np.allclose(outs[0], 0.0)
+  # drift grows like sqrt(t): std after 2500 steps of 0.02 s (50 s) ~ 0.1*sqrt(50)
+  e = sim._EstimatorError({"obs_drift": {"base_lin_vel": 0.1}}, 3, 0.02)  # pylint: disable=protected-access
+  for _ in range(2500):
+    d = e("base_lin_vel", np.zeros(3))
+  assert 0.05 < np.abs(d).max() < 3.0
+
+
+def test_extra_scenario_files_load():
+  for f in ("extra_estimator.yaml", "extra_timing.yaml"):
+    cfg = config.load_config([os.path.join(HERE, f)])
+    extra = yaml.safe_load(open(os.path.join(HERE, f), encoding="utf-8"))["scenarios"]
+    assert set(extra) <= set(cfg["scenarios"])
+    assert all(not cfg["scenarios"][k]["required"] for k in extra)
+
+
+def test_both_profiles_and_prince_flags(tmp_path):
+  _need_bundle()
+  rc = _run(os.path.join(BUNDLE, "policy.onnx"), "nominal,push_0x",
+            ["--threshold_profile", "both", "--push_scales", "0", "--episodes", "1",
+             "--out_dir", str(tmp_path)])
+  assert rc in (0, 1)
+  for f in ("report.md", "report_prince.md", "summary.json", "episodes.csv"):
+    assert (tmp_path / f).exists(), f
+  import json  # pylint: disable=g-import-not-at-top
+  s = json.load(open(tmp_path / "summary.json", encoding="utf-8"))
+  assert set(s["profiles"]) == {"ness", "prince"}
+
+
+def test_timing_and_estimator_scenarios_run():
+  _need_bundle()
+  assert _run(os.path.join(BUNDLE, "policy.onnx"),
+              "rate_40hz,drop_5pct,se_linvel_bias_0p1",
+              ["--config", os.path.join(HERE, "extra_timing.yaml"),
+               "--config", os.path.join(HERE, "extra_estimator.yaml")]) == 0

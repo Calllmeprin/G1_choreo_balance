@@ -15,6 +15,19 @@ What it does
 Every threshold and scenario is configurable (the organizers' criteria come on
 15 Dec): --config my.yaml and/or --set thresholds.joint_vel_max_rad_s=30.
 
+Threshold profiles (one tool, two teams' criteria; rollouts are the same code):
+  --threshold_profile ness    default.yaml, 18 scenarios (PR #6 gate) [default]
+  --threshold_profile prince  Prince's self-check: push sweep 0/1/2x x N
+                              episodes, his limits (0.5 rad/step target jump,
+                              0.02 rad limit overshoot, 20 rad/s placeholder),
+                              WARN levels -> "PASS with warnings"
+  --threshold_profile both    both, one after the other; exit 1 if either FAILs
+Prince's original flags work too: --xml (= --train_xml), --push_scales 0,1,2,
+--episodes 30 (they imply the prince profile unless one is given).
+Outputs (with --out_dir): report.md/.json (ness), report_prince.md/.json,
+summary.json (verdict + worst metrics per profile/scenario) and episodes.csv
+(one row per rollout, Prince's format).
+
 Examples (Linux; on Windows use .venv-tools\\Scripts\\python and backslashes)
   .venv-tools/bin/python tools/safety_check.py --robot g1_23 \\
       --onnx runs/dance1_first20s_1210_1739/export/policy.onnx \\
@@ -29,8 +42,10 @@ Needs: pip install mujoco onnxruntime numpy pyyaml  (onnx optional)
 from __future__ import annotations
 
 import argparse
+import csv
 import dataclasses
 import importlib.util
+import json
 import multiprocessing as mp
 import os
 import sys
@@ -142,8 +157,9 @@ def parse_args(argv=None):
   p.add_argument("--robot", help="profile name in robots/profiles (g1_23, r1, r1_26)")
   p.add_argument("--profile", help="path to a robot profile YAML (instead of --robot)")
   p.add_argument("--motion", required=True, help="reference ref.npz (50 fps)")
-  p.add_argument("--train_xml", required=True,
-                 help="exact training MJCF (tools/sim2sim/export_mjcf.py output)")
+  p.add_argument("--train_xml", "--xml", dest="train_xml", required=True,
+                 help="exact training MJCF (tools/sim2sim/export_mjcf.py output);"
+                      " --xml is Prince's name for it")
   p.add_argument("--official_xml", help="Unitree official scene XML")
   p.add_argument("--unitree_mujoco", help="unitree_mujoco checkout; picks the scene")
   p.add_argument("--config", action="append", default=[], help="YAML overrides")
@@ -151,13 +167,52 @@ def parse_args(argv=None):
   p.add_argument("--scenarios", help="comma list (default: all in config)")
   p.add_argument("--quick", action="store_true", help="1 seed per scenario")
   p.add_argument("--seconds", type=float, help="cut the clip (default: all of it)")
+  p.add_argument("--obs_spec",
+                 help="obs_spec_train.json / obs_plan.json of a --kit_spec export:"
+                      " test policy_train_layout.onnx in that layout (default:"
+                      " found next to --onnx)")
   p.add_argument("--plugins", action="append", default=[],
                  help="python file(s) registering extra @check functions")
   p.add_argument("--out_dir", help="write report.md + report.json here")
   p.add_argument("--workers", type=int, default=1,
                  help="parallel rollouts per scenario (fork; Windows: ignored)")
   p.add_argument("--seeds", type=int, help="override every scenario's seed count")
-  return p.parse_args(argv)
+  p.add_argument("--threshold_profile", choices=("ness", "prince", "both"),
+                 help="whose thresholds/scenarios (default ness; prince if"
+                      " --push_scales/--episodes is given)")
+  p.add_argument("--push_scales", help="prince profile: comma list, e.g. 0,1,2")
+  p.add_argument("--episodes", type=int, help="prince profile: rollouts per push scale")
+  args = p.parse_args(argv)
+  if args.threshold_profile is None:
+    args.threshold_profile = ("prince" if args.push_scales or args.episodes
+                              else "ness")
+  return args
+
+
+def refuse_reason(onnx_path: str, session) -> str | None:
+  """Why this file must not be tested here (None = fine).
+
+  * EXPORT_FAILED.txt next to it: export_policy.py / new_clip.sh found a
+    parity, config or policy-contract error; the files are still there and
+    look normal.
+  * the file is a kit-layout deliverable (tools/onnx_io_adapter.py output):
+    it takes the ORGANIZER's input order/scales, this tool builds OUR layout.
+    Same width does not mean same meaning, so a verdict would be noise. The
+    adapter marks its output (metadata bearhuss.obs_layout=kit; older files
+    only in doc_string), wherever the file was copied to.
+  """
+  d = os.path.dirname(os.path.abspath(onnx_path))
+  if os.path.exists(os.path.join(d, "EXPORT_FAILED.txt")):
+    return (f"{os.path.join(d, 'EXPORT_FAILED.txt')} exists: this export failed"
+            " its own checks. Fix and re-export first.")
+  meta = session.get_modelmeta()
+  if (meta.custom_metadata_map.get("bearhuss.obs_layout") == "kit"
+      or "kit I/O adapter from" in (meta.description or "")):
+    return (f"{onnx_path} is a KIT-layout file (tools/onnx_io_adapter.py"
+            " output); this tool builds our training layout. Test the"
+            " policy_train_layout.onnx of the same export (the adapter already"
+            " proved kit file = adapter + that net).")
+  return None
 
 
 def load_plugin(path: str) -> None:
@@ -177,14 +232,49 @@ def main(argv=None) -> int:
     return 2
   with open(prof_path, encoding="utf-8") as f:
     prof = yaml.safe_load(f)
-  cfg = config_mod.load_config(args.config, args.set)
+  profiles = (["ness", "prince"] if args.threshold_profile == "both"
+              else [args.threshold_profile])
+  scales = ([float(x) for x in args.push_scales.split(",")] if args.push_scales
+            else None)
+  try:
+    cfgs = [config_mod.load_config(args.config, args.set, profile=p,
+                                   push_scales=scales if p == "prince" else None,
+                                   episodes=args.episodes if p == "prince" else None)
+            for p in profiles]
+  except (ValueError, OSError) as e:
+    print(f"config error: {e}")
+    return 2
   for pl in args.plugins:
     load_plugin(pl)
   nj = len(prof["joints"])
   session = sim.make_session(args.onnx)
+  why = refuse_reason(args.onnx, session)
+  if why:
+    print(f"FAIL: {why}")
+    return 2
   width = int(session.get_inputs()[0].shape[1])
+  # A --kit_spec export: policy_train_layout.onnx takes the OBS_SPEC training
+  # layout, the kit deliverable takes the KIT's layout. The kit file must not
+  # be matched against the profile by width alone: a reordered/rescaled kit
+  # of the same width would be fed garbage and give a meaningless verdict.
+  onnx_dir = os.path.dirname(os.path.abspath(args.onnx))
+  plan_json = os.path.join(onnx_dir, "obs_plan.json")
+  obs_spec_path = args.obs_spec
+  if obs_spec_path is None and os.path.exists(plan_json):
+    if os.path.basename(args.onnx) != "policy_train_layout.onnx":
+      print(f"FAIL: {args.onnx} sits next to obs_plan.json (a --kit_spec export),"
+            " so it takes the KIT's input layout, which this tool does not build."
+            f" Run it on {os.path.join(onnx_dir, 'policy_train_layout.onnx')}"
+            " (same net; tools/onnx_io_adapter.py checks the wrapper is exact),"
+            " or pass --obs_spec to override.")
+      return 2
+    obs_spec_path = plan_json
   try:
-    obs_terms = sim.pick_obs_terms(prof, width)
+    obs_terms = (sim.obs_terms_from_train_spec(obs_spec_path, nj) if obs_spec_path
+                 else sim.pick_obs_terms(prof, width))
+    got = sum(int(t[1]) * (int(t[2]) + 1 if len(t) > 2 else 1) for t in obs_terms)
+    if got != width:
+      raise ValueError(f"obs layout adds up to {got}, ONNX input is {width}")
   except ValueError as e:
     print(f"FAIL: {e}")
     return 2
@@ -199,19 +289,63 @@ def main(argv=None) -> int:
           "motion_seconds": (T - 1) * prof["control_dt_s"] if args.seconds is None
           else min(args.seconds, (T - 1) * prof["control_dt_s"]),
           "train_xml": args.train_xml, "official_xml": official,
-          "obs_layout": "+".join(f"{n}({d})" for n, d in obs_terms),
+          "obs_layout": "+".join(f"{t[0]}({t[1]}{'x' + str(t[2] + 1) if len(t) > 2 and t[2] else ''})"
+                                 for t in obs_terms),
           "config_overrides": args.config + args.set}
 
   # --- static ----------------------------------------------------------------------
-  static_rows = static_checks(args.onnx, session, nj, cfg)
+  static_rows = static_checks(args.onnx, session, nj, cfgs[0])
 
-  # --- scenarios ---------------------------------------------------------------------
+  # --- scenarios, once per threshold profile -------------------------------------
+  results, summary, episode_rows = {}, {}, []
+  for cfg in cfgs:
+    prof_name = cfg["profile"]
+    if len(cfgs) > 1:
+      print(f"\n##### threshold profile: {prof_name} #####")
+    rows, eps = run_profile(args, cfg, assets, prof, session)
+    if rows is None:
+      return 2
+    overall = report.verdict(rows, static_rows)
+    detail = report.verdict_detail(rows, static_rows, overall)
+    meta_p = {**meta, "threshold_profile": prof_name}
+    report.print_console(meta_p, static_rows, rows, overall)
+    if detail != overall:
+      print(f"({prof_name}: {detail})\n")
+    results[prof_name] = overall
+    summary[prof_name] = report.summary(rows, overall, detail)
+    episode_rows += [{"profile": prof_name, **e} for e in eps]
+    if args.out_dir:
+      os.makedirs(args.out_dir, exist_ok=True)
+      tag = "" if prof_name == "ness" else f"_{prof_name}"
+      with open(os.path.join(args.out_dir, f"report{tag}.md"), "w", encoding="utf-8") as f:
+        f.write(report.to_markdown(meta_p, static_rows, rows, overall, detail))
+      with open(os.path.join(args.out_dir, f"report{tag}.json"), "w", encoding="utf-8") as f:
+        f.write(report.to_json(meta_p, static_rows, rows, overall, cfg, detail))
+      print(f"wrote {args.out_dir}/report{tag}.md and report{tag}.json")
+
+  if args.out_dir:
+    with open(os.path.join(args.out_dir, "summary.json"), "w", encoding="utf-8") as f:
+      json.dump({"meta": meta, "profiles": summary}, f, indent=1, default=str)
+    write_episodes_csv(os.path.join(args.out_dir, "episodes.csv"), episode_rows)
+    print(f"wrote {args.out_dir}/summary.json and episodes.csv")
+  if len(cfgs) > 1:
+    print("OVERALL per profile: " + ", ".join(
+        f"{k} {summary[k]['verdict_detail']}" for k in summary))
+  return 0 if all(v == "PASS" for v in results.values()) else 1
+
+
+def run_profile(args, cfg, assets, prof, session):
+  """Runs every scenario of one config -> (rows, per-episode dicts) or (None, None)."""
   wanted = args.scenarios.split(",") if args.scenarios else list(cfg["scenarios"])
-  rows = []
+  rows, eps = [], []
   for name in wanted:
     if name not in cfg["scenarios"]:
-      print(f"unknown scenario {name}; have {list(cfg['scenarios'])}")
-      return 2
+      if args.threshold_profile == "both":
+        print(f"  ({name}: not a scenario of profile {cfg['profile']}, skipped)")
+        continue
+      print(f"unknown scenario {name} in profile {cfg['profile']};"
+            f" have {list(cfg['scenarios'])}")
+      return None, None
     sc = cfg["scenarios"][name]
     required = bool(sc.get("required", True))
     seeds = 1 if args.quick else (args.seeds or int(sc.get("seeds", 1)))
@@ -240,21 +374,29 @@ def main(argv=None) -> int:
                  "fall_phases": sensitivity.phase_counts(logs),
                  "params": [dict(l.params, seed=l.seed, fell=l.fell) for l in logs]
                  if any(l.params for l in logs) else []})
+    # Prince's episodes.csv: every check value on each rollout alone.
+    for l in logs:
+      one = checks_mod.run_checks([l], thr, prof, {**sc, "min_survival": 1.0}, True,
+                                  warn_only=[])
+      eps.append({"scenario": name, "seed": l.seed, "survived": int(not l.fell),
+                  "fall_reason": l.fall_reason, "steps": l.steps_done,
+                  "pushes": l.pushes, "ticks_dropped": l.ticks_dropped,
+                  **{r.name: r.value for r in one if r.name != "survival_rate"}})
     st = "FAIL" if any(r.status == "FAIL" for r in res) else (
         "WARN" if any(r.status == "WARN" for r in res) else "PASS")
     print(f"  {name:20s} {st}  ({seeds} seed(s), {time.time() - t0:.1f} s)", flush=True)
+  return rows, eps
 
-  # --- report -------------------------------------------------------------------------
-  overall = report.verdict(rows, static_rows)
-  report.print_console(meta, static_rows, rows, overall)
-  if args.out_dir:
-    os.makedirs(args.out_dir, exist_ok=True)
-    with open(os.path.join(args.out_dir, "report.md"), "w", encoding="utf-8") as f:
-      f.write(report.to_markdown(meta, static_rows, rows, overall))
-    with open(os.path.join(args.out_dir, "report.json"), "w", encoding="utf-8") as f:
-      f.write(report.to_json(meta, static_rows, rows, overall, cfg))
-    print(f"wrote {args.out_dir}/report.md and report.json")
-  return 0 if overall == "PASS" else 1
+
+def write_episodes_csv(path: str, rows: list) -> None:
+  cols = []
+  for r in rows:
+    cols += [k for k in r if k not in cols]
+  with open(path, "w", newline="", encoding="utf-8") as f:
+    w = csv.DictWriter(f, fieldnames=cols)
+    w.writeheader()
+    for r in rows:
+      w.writerow({k: ("" if r.get(k) is None else r.get(k)) for k in cols})
 
 
 if __name__ == "__main__":
