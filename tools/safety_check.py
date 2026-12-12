@@ -43,8 +43,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import dataclasses
 import importlib.util
 import json
+import multiprocessing as mp
 import os
 import sys
 import time
@@ -58,7 +60,9 @@ sys.path.insert(0, REPO)
 from tools.safety import checks as checks_mod  # pylint: disable=wrong-import-position
 from tools.safety import config as config_mod  # pylint: disable=wrong-import-position
 from tools.safety import report  # pylint: disable=wrong-import-position
+from tools.safety import sensitivity  # pylint: disable=wrong-import-position
 from tools.safety import sim  # pylint: disable=wrong-import-position
+from tools.safety import stage  # pylint: disable=wrong-import-position
 
 
 # ============================================================================
@@ -103,6 +107,47 @@ def static_checks(onnx_path: str, session, nj: int, cfg: dict) -> list:
 
 
 # ============================================================================
+# Rollouts: sequential, or a pool of worker processes (Linux/macOS fork).
+# ============================================================================
+_W: dict = {}
+
+
+def _worker_init(assets, cfg, name, sc, seconds):
+  _W.update(assets=assets, cfg=cfg, name=name, sc=sc, seconds=seconds,
+            session=sim.make_session(assets.onnx_path))
+
+
+def _worker_run(seed):
+  return sim.rollout(_W["assets"], _W["cfg"], _W["name"], _W["sc"], seed,
+                     _W["session"], _W["seconds"])
+
+
+def run_seeds(assets, cfg, name, sc, seeds, session, seconds, workers):
+  if workers <= 1 or seeds <= 1 or "fork" not in mp.get_all_start_methods():
+    return [sim.rollout(assets, cfg, name, sc, s, session, seconds)
+            for s in range(seeds)]
+  ctx = mp.get_context("fork")
+  with ctx.Pool(min(workers, seeds), initializer=_worker_init,
+                initargs=(assets, cfg, name, sc, seconds)) as pool:
+    return pool.map(_worker_run, range(seeds), chunksize=1)
+
+
+_STAGED: dict = {}
+
+
+def scenario_assets(assets, sc, seconds):
+  """Assets for one scenario: the clip as is, or wrapped in a stage show."""
+  if not sc.get("stage"):
+    return assets, seconds
+  key = (repr(sorted(sc["stage"].items())), seconds)
+  if key not in _STAGED:
+    mo = stage.staged_motion(assets.motion, assets.train_xml, assets.profile,
+                             sc["stage"], seconds=seconds)
+    _STAGED[key] = dataclasses.replace(assets, motion=mo)
+  return _STAGED[key], None
+
+
+# ============================================================================
 # CLI.
 # ============================================================================
 def parse_args(argv=None):
@@ -129,6 +174,9 @@ def parse_args(argv=None):
   p.add_argument("--plugins", action="append", default=[],
                  help="python file(s) registering extra @check functions")
   p.add_argument("--out_dir", help="write report.md + report.json here")
+  p.add_argument("--workers", type=int, default=1,
+                 help="parallel rollouts per scenario (fork; Windows: ignored)")
+  p.add_argument("--seeds", type=int, help="override every scenario's seed count")
   p.add_argument("--threshold_profile", choices=("ness", "prince", "both"),
                  help="whose thresholds/scenarios (default ness; prince if"
                       " --push_scales/--episodes is given)")
@@ -300,11 +348,12 @@ def run_profile(args, cfg, assets, prof, session):
       return None, None
     sc = cfg["scenarios"][name]
     required = bool(sc.get("required", True))
-    seeds = 1 if args.quick else int(sc.get("seeds", 1))
+    seeds = 1 if args.quick else (args.seeds or int(sc.get("seeds", 1)))
     t0 = time.time()
     try:
-      logs = [sim.rollout(assets, cfg, name, sc, seed, session, args.seconds)
-              for seed in range(seeds)]
+      sc_assets, sc_seconds = scenario_assets(assets, sc, args.seconds)
+      logs = run_seeds(sc_assets, cfg, name, sc, seeds, session, sc_seconds,
+                       args.workers)
     except (ValueError, FileNotFoundError, KeyError) as e:
       if sc.get("model") == "official":
         # e.g. r1_26: Unitree's R1 file has no head joints. Can't test != fail.
@@ -318,7 +367,13 @@ def run_profile(args, cfg, assets, prof, session):
     rows.append({"name": name, "required": required, "seeds": seeds,
                  "scenario": sc, "results": res, "seconds": time.time() - t0,
                  "falls": [l.fall_reason for l in logs if l.fell],
-                 "pushes": [l.pushes for l in logs]})
+                 "pushes": [l.pushes for l in logs],
+                 "clip_seconds": (sc_assets.motion["joint_pos"].shape[0] - 1)
+                 * prof["control_dt_s"] if sc.get("stage") else None,
+                 "sensitivity": sensitivity.table(logs),
+                 "fall_phases": sensitivity.phase_counts(logs),
+                 "params": [dict(l.params, seed=l.seed, fell=l.fell) for l in logs]
+                 if any(l.params for l in logs) else []})
     # Prince's episodes.csv: every check value on each rollout alone.
     for l in logs:
       one = checks_mod.run_checks([l], thr, prof, {**sc, "min_survival": 1.0}, True,

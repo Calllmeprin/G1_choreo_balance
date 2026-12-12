@@ -285,6 +285,27 @@ def _tracking(logs, thr, prof, scenario=None):
   ]
 
 
+@check("drift")
+def _drift(logs, thr, prof, scenario=None):
+  """Where the robot ends up on the floor (stage space).
+
+  drift = pelvis xy distance from the reference pelvis xy (the dance moving
+  the robot somewhere it was not choreographed to go: into the stage edge,
+  the audience, another robot). travel = pelvis xy distance from where it
+  started (needs the stage size; INFO until the organizers give it).
+  """
+  ok = [l for l in logs if not l.fell and len(l.xy_err)] or \
+       [l for l in logs if len(l.xy_err)]
+  drift = [float(np.max(l.xy_err)) for l in ok]
+  end = [float(l.xy_err[-1]) for l in ok]
+  travel = [float(np.max(l.travel)) for l in ok]
+  return [
+      Result.gate("drift_xy_max", _worst(drift), thr.get("drift_xy_max_m"), "<=", "m"),
+      Result.gate("drift_xy_end", _worst(end), thr.get("drift_xy_end_max_m"), "<=", "m"),
+      Result.gate("travel_max", _worst(travel), thr.get("stage_radius_m"), "<=", "m"),
+  ]
+
+
 # ============================================================================
 # Runner.
 # ============================================================================

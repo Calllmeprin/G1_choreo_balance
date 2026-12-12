@@ -57,6 +57,15 @@ thresholds:
   # Tracking (INFO by default; the organizers judge accuracy separately).
   torso_err_mean_max_m: null
   torso_err_max_m: null
+  # Where the robot goes on the floor (pelvis xy). drift = vs the reference's
+  # pelvis xy (max over the run / at the end); travel = from the start point,
+  # vs the stage radius (unknown until the organizers say; INFO until then).
+  # 0.5 m: our dance policies stay within 0.27 m in every required training-
+  # model scenario; a robot 0.5 m off its choreography is visibly wrong and
+  # can reach another robot or the stage edge.
+  drift_xy_max_m: 0.5
+  drift_xy_end_max_m: null
+  stage_radius_m: null
   # Survival rate over seeds; each scenario sets its own `min_survival`.
 
 # --------------------------------------------------------------------------
@@ -108,7 +117,14 @@ push:
 # re-drawn every step, in 5 ms physics-step resolution), obs_noise_scale,
 # kp_scale, kd_scale, friction_scale, mass_scale, torso_payload_kg, grace_s,
 # clip_targets (clamp PD targets to the joint range, as a deploy wrapper might)
-# (seconds at the start without the reference-based fall rules), thresholds.
+# (seconds at the start without the reference-based fall rules), thresholds,
+# stage {hold_in_s, ramp_in_s, ramp_out_s, hold_s}: run the clip as a stage
+# show (stand still, blend into the dance, dance, blend back to the default
+# stance, hold it; see tools/safety/stage.py),
+# latency_steps_episode [lo, hi]: one fixed delay per seed (control steps).
+# friction_scale, mass_scale, torso_payload_kg, push_scale, obs_noise_scale,
+# kp_scale, kd_scale may be [lo, hi]: drawn per seed (gains: per joint), and
+# the report gets a fall-rate-per-range table (tools/safety/sensitivity.py).
 # required: false -> its failures print WARN and do not fail the gate.
 # warn_only: [check names] -> those checks only WARN in this scenario.
 # More (opt-in) scenario keys for state-estimator errors and control timing:
@@ -121,6 +137,8 @@ scenarios:
   push_1x: {required: true, seeds: 5, push_scale: 1.0, min_survival: 0.8}
   push_2x: {required: false, seeds: 5, push_scale: 2.0, min_survival: 0.6}
   latency_1: {required: true, latency_steps: [1, 1]}
+  latency_1_5: {required: false, latency_steps: [1.5, 1.5]}     # 30 ms
+  latency_1_75: {required: false, latency_steps: [1.75, 1.75]}   # 35 ms
   latency_2: {required: false, latency_steps: [2, 2]}
   latency_rand_1_2: {required: true, seeds: 3, latency_steps: [1, 2]}
   obs_noise: {required: true, seeds: 3, obs_noise_scale: 1.0}
@@ -138,3 +156,26 @@ scenarios:
   combined: {required: false, seeds: 3, push_scale: 1.0, latency_steps: [1, 2],
              obs_noise_scale: 1.0, kp_scale: 0.9, kd_scale: 0.9, friction_scale: 0.7,
              mass_scale: 1.05, min_survival: 0.6}
+  # --- stage show: start and end standing, with the real floor/robot unknowns.
+  # The ranges are OUR GUESSES (venue floor, robot unit, PC timing) until the
+  # organizers / Ness's training ranges say otherwise. 40 seeds so the
+  # sensitivity table has ~13 per bucket; use --workers 8 (~1-3 min for 20 s).
+  stage_nominal: {required: true, stage: {hold_in_s: 1.0, ramp_in_s: 2.0, ramp_out_s: 2.0, hold_s: 5.0}}
+  stage_dr: {required: false, seeds: 40, min_survival: 0.9,
+             stage: {hold_in_s: 1.0, ramp_in_s: 2.0, ramp_out_s: 2.0, hold_s: 5.0},
+             obs_noise_scale: 1.0, latency_steps_episode: [0.0, 1.0],
+             friction_scale: [0.5, 1.25], torso_payload_kg: [-1.0, 3.0],
+             kp_scale: [0.85, 1.15], kd_scale: [0.85, 1.15]}
+  stage_dr_push_1x: {required: false, seeds: 40, min_survival: 0.8, push_scale: 1.0,
+                     stage: {hold_in_s: 1.0, ramp_in_s: 2.0, ramp_out_s: 2.0, hold_s: 5.0},
+                     obs_noise_scale: 1.0, latency_steps_episode: [0.0, 1.0],
+                     friction_scale: [0.5, 1.25], torso_payload_kg: [-1.0, 3.0],
+                     kp_scale: [0.85, 1.15], kd_scale: [0.85, 1.15]}
+  # Stage show on Unitree's official MJCF (needs --unitree_mujoco / --official_xml).
+  official_stage: {required: true, model: official,
+                   stage: {hold_in_s: 1.0, ramp_in_s: 2.0, ramp_out_s: 2.0, hold_s: 5.0}}
+  official_stage_dr: {required: false, model: official, seeds: 20, min_survival: 0.9,
+                      stage: {hold_in_s: 1.0, ramp_in_s: 2.0, ramp_out_s: 2.0, hold_s: 5.0},
+                      obs_noise_scale: 1.0, latency_steps_episode: [0.0, 1.0],
+                      friction_scale: [0.5, 1.25], torso_payload_kg: [-1.0, 3.0],
+                      kp_scale: [0.85, 1.15], kd_scale: [0.85, 1.15]}

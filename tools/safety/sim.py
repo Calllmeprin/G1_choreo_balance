@@ -169,6 +169,79 @@ def _add_training_imu(spec: "mujoco.MjSpec", train_model: mujoco.MjModel) -> Non
                   objtype=mujoco.mjtObj.mjOBJ_SITE, objname="safety_imu")
 
 
+def _add_missing_joints(spec: "mujoco.MjSpec", train_model: mujoco.MjModel,
+                        joints: list, effort: dict) -> list:
+  """Gives the official model the policy joints it welds (R1 head for r1_26).
+
+  Unitree's R1 file fixes the head to the torso: its head meshes hang off
+  torso_link and their mass is lumped into it. For every policy joint the
+  official file lacks, this recreates the training model's body chain
+  (pose, mass, inertia, hinge axis/range/armature/damping/friction), moves
+  the official geoms whose mesh has the body's name onto the new body, takes
+  the moved mass off the old parent, and adds a torque motor. Returns the
+  joint names added.
+  """
+  have = {j.name for j in spec.joints}
+  missing = [j for j in joints if j not in have]
+  added = []
+  for jn in missing:
+    tj = train_model.joint(jn)
+    tb = train_model.body(tj.bodyid[0])
+    parent_name = train_model.body(tb.parentid[0]).name
+    try:
+      parent = spec.body(parent_name)
+    except Exception:  # pylint: disable=broad-except
+      parent = None
+    if parent is None:
+      raise ValueError(f"official model has no body {parent_name} for {jn}")
+    body = parent.add_body(name=tb.name, pos=tb.pos.copy(), quat=tb.quat.copy())
+    body.mass = float(tb.mass[0])
+    body.ipos = tb.ipos.copy()
+    body.iquat = tb.iquat.copy()
+    body.inertia = tb.inertia.copy()
+    body.explicitinertial = True
+    dof = tj.dofadr[0]
+    body.add_joint(name=jn, type=mujoco.mjtJoint.mjJNT_HINGE, axis=tj.axis.copy(),
+                   range=tj.range.copy(), limited=mujoco.mjtLimited.mjLIMITED_TRUE,
+                   armature=float(train_model.dof_armature[dof]),
+                   damping=float(train_model.dof_damping[dof]),
+                   frictionloss=float(train_model.dof_frictionloss[dof]))
+    # Move the official geoms of this link (mesh named like the body).
+    off = None
+    anc = spec.body(parent_name)
+    for g in list(spec.geoms):
+      if g.meshname == tb.name and g.parent is not None:
+        if off is None:
+          off = g.parent
+        body.add_geom(type=g.type, meshname=g.meshname, rgba=g.rgba.copy(),
+                      contype=g.contype, conaffinity=g.conaffinity, group=g.group,
+                      density=0.0,
+                      pos=_rel_pos(train_model, tb.id, off.name, g.pos))
+        spec.delete(g)
+    # The official file lumps the head mass into the link that held the meshes.
+    holder = off or anc
+    if holder.mass > body.mass:
+      holder.mass = holder.mass - body.mass
+    spec.add_actuator(name=jn.replace("_joint", ""), target=jn,
+                      trntype=mujoco.mjtTrn.mjTRN_JOINT,
+                      ctrlrange=[-effort[jn], effort[jn]],
+                      ctrllimited=mujoco.mjtLimited.mjLIMITED_TRUE)
+    added.append(jn)
+  return added
+
+
+def _rel_pos(train_model, body_id: int, holder_name: str, pos) -> np.ndarray:
+  """Geom position given in `holder`'s frame -> in body `body_id`'s frame.
+
+  Uses the training model's zero pose; all bodies on these chains have
+  identity rotations in the R1 files.
+  """
+  d = mujoco.MjData(train_model)
+  mujoco.mj_kinematics(train_model, d)
+  h = train_model.body(holder_name).id
+  return (d.xpos[h] + quat_to_mat(d.xquat[h]) @ np.asarray(pos)) - d.xpos[body_id]
+
+
 def build_model(assets: Assets, sc: dict, foot_patterns: list) -> SimModel:
   prof = assets.profile
   joints = prof["joints"]
@@ -185,6 +258,8 @@ def build_model(assets: Assets, sc: dict, foot_patterns: list) -> SimModel:
     for s in list(spec.sensors):
       spec.delete(s)
     _add_training_imu(spec, train_model)
+    _add_missing_joints(spec, train_model, joints,
+                        dict(zip(joints, prof["effort_limit_Nm"])))
     model = spec.compile()
   else:
     model = mujoco.MjModel.from_xml_path(assets.train_xml)
@@ -340,7 +415,13 @@ class RolloutLog:
   tilt_deg: list = dataclasses.field(default_factory=list)
   base_z: list = dataclasses.field(default_factory=list)
   torso_err: list = dataclasses.field(default_factory=list)
+  xy_err: list = dataclasses.field(default_factory=list)    # pelvis xy vs ref, m
+  travel: list = dataclasses.field(default_factory=list)    # pelvis xy from start, m
   pushes: int = 0
+  # values drawn for this seed when the scenario gives [lo, hi] ranges
+  params: dict = dataclasses.field(default_factory=dict)
+  fall_phase: str = ""   # stage phase (hold_in/ramp_in/clip/ramp_out/hold) at a fall
+  fall_time_s: float | None = None
   q0: np.ndarray | None = None     # joint pos at t=0 (startup jump check)
   ticks_dropped: int = 0           # control ticks skipped (ctrl_drop_prob)
 
@@ -348,7 +429,49 @@ class RolloutLog:
     """numpy views of the per-step lists (empty arrays if nothing logged)."""
     return {k: np.asarray(getattr(self, k), float)
             for k in ("q", "qd", "tau", "self_contacts", "nonfoot_ground",
-                      "action", "target", "tilt_deg", "base_z", "torso_err")}
+                      "action", "target", "tilt_deg", "base_z", "torso_err",
+                      "xy_err", "travel")}
+
+
+# ============================================================================
+# Per-seed sampling of perturbations given as ranges.
+# ============================================================================
+SAMPLED_SCALARS = ("friction_scale", "mass_scale", "torso_payload_kg",
+                   "push_scale", "obs_noise_scale")
+SAMPLED_PER_JOINT = ("kp_scale", "kd_scale")
+
+
+def _is_range(v) -> bool:
+  return isinstance(v, (list, tuple)) and len(v) == 2
+
+
+def resolve_scenario(sc: dict, seed: int, nj: int, decim: int) -> tuple[dict, dict]:
+  """Draws this seed's values for fields given as [lo, hi] ranges.
+
+  friction_scale, mass_scale, torso_payload_kg, push_scale, obs_noise_scale:
+  one uniform value per rollout. kp_scale, kd_scale: one uniform value per
+  joint (motors differ). latency_steps_episode [lo, hi] (control steps): one
+  fixed delay per rollout, in physics-step resolution (unlike latency_steps,
+  which is re-drawn every control step). Fixed (scalar) fields pass through.
+  Returns (resolved scenario, {param: value drawn}) for the sensitivity table.
+  """
+  rng = np.random.default_rng([seed, 7919])   # independent of the rollout rng
+  out, params = dict(sc), {}
+  for k in SAMPLED_SCALARS:
+    if _is_range(sc.get(k)):
+      out[k] = float(rng.uniform(*sc[k]))
+      params[k] = out[k]
+  for k in SAMPLED_PER_JOINT:
+    if _is_range(sc.get(k)):
+      v = rng.uniform(sc[k][0], sc[k][1], size=nj)
+      out[k] = v
+      params[k + "_mean"] = float(v.mean())
+  if _is_range(sc.get("latency_steps_episode")):
+    lo, hi = sc["latency_steps_episode"]
+    n = int(rng.integers(int(round(lo * decim)), int(round(hi * decim)) + 1))
+    out["latency_steps"] = [n / decim, n / decim]
+    params["latency_steps"] = n / decim   # caller converts to ms
+  return out, params
 
 
 def _per_term(value, dim: int) -> np.ndarray:
@@ -458,9 +581,13 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
             session, seconds: float | None = None) -> RolloutLog:
   rng = np.random.default_rng(seed)
   prof = assets.profile
+  ctrl_dt = prof["control_dt_s"]                # training control step = 1 ref frame
+  sc, params = resolve_scenario(sc, seed, len(prof["joints"]),
+                                int(round(ctrl_dt / prof["sim_dt_s"])))
+  if "latency_steps" in params:
+    params["latency_ms"] = params.pop("latency_steps") * ctrl_dt * 1000.0
   sm = build_model(assets, sc, cfg.get("foot_bodies", ["ankle_roll"]))
   model, data = sm.model, sm.data
-  ctrl_dt = prof["control_dt_s"]                # training control step = 1 ref frame
   sim_dt = float(model.opt.timestep)            # sim_dt_s override is in build_model
   decim = ctrl_dt / sim_dt                      # physics steps per nominal control step
   default = np.array(prof["default_pose"]["joint_pos"], float)
@@ -475,7 +602,7 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
   ctx = _Ctx(sm=sm, motion=mo, default=default, anchor_name=anchor_name,
              last_action=np.zeros(nj))
   log = RolloutLog(scenario=name, seed=seed, ctrl_dt=tick_dt, sim_dt=sim_dt,
-                   steps_planned=len(ticks))
+                   steps_planned=len(ticks), params=params)
   term_cfg = cfg["termination"]
   est = _EstimatorError(sc, seed, tick_dt)
   for t in est.known_terms():
@@ -509,6 +636,7 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
       data.qvel[sm.root_v + 3:sm.root_v + 6] = (
           quat_to_mat(r_quat).T @ mo["body_ang_vel_w"][0, ri])
   mujoco.mj_forward(model, data)
+  start_xy = data.xpos[sm.pelvis][:2].copy()
   log.q0 = data.qpos[sm.qadr].copy()
 
   # --- policy I/O ---------------------------------------------------------------
@@ -672,6 +800,9 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
     log.base_z.append(float(data.xpos[sm.pelvis][2]))
     ra = mo["body_pos_w"][tn, sm.ref_idx[anchor_name]]
     log.torso_err.append(float(np.linalg.norm(data.xpos[sm.anchor] - ra)))
+    rp = mo["body_pos_w"][tn, sm.ref_idx[pel]]
+    log.xy_err.append(float(np.linalg.norm(data.xpos[sm.pelvis][:2] - rp[:2])))
+    log.travel.append(float(np.linalg.norm(data.xpos[sm.pelvis][:2] - start_xy)))
     log.steps_done = t + 1
 
     reason = ""
@@ -695,6 +826,11 @@ def rollout(assets: Assets, cfg: dict, name: str, sc: dict, seed: int,
           break
     if reason:
       log.fell, log.fall_reason = True, f"{reason} at {k * sim_dt:.2f} s"
+      log.fall_time_s = k * sim_dt
+      if "phase" in mo:
+        from tools.safety import stage  # pylint: disable=g-import-not-at-top
+        log.fall_phase = stage.phase_at(mo, tn)
+        log.fall_reason += f" ({log.fall_phase})"
       break
   return log
 
