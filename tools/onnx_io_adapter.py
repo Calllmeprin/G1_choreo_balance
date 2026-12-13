@@ -162,6 +162,8 @@ def _to_kit_opset(model: onnx.ModelProto, plan: obs_spec.Plan) -> onnx.ModelProt
   opset 13, so onnx's version converter is exact here; equivalence() below
   re-checks the numbers on the converted file anyway.
   """
+  if not os.path.isfile(plan.spec_path):  # plan built from a dict: no kit file
+    return model
   import yaml  # pylint: disable=g-import-not-at-top
   with open(plan.spec_path) as f:
     want = ((yaml.safe_load(f) or {}).get("onnx") or {}).get("opset")
