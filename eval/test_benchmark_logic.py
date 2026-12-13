@@ -243,3 +243,35 @@ def test_episode_rows_single_world_only():
   rows = benchmark.episode_rows("x", 1.0, [one, one], ["m"])
   assert len(rows) == 2 and rows[1]["rep"] == 1 and rows[0]["survived"] == 1
   assert benchmark.episode_rows("x", 1.0, [many], ["m"]) == []
+
+
+def test_rollout_tap_records_per_step_arrays():
+  # A tap whose `.last` is set by the env each step (as the metric hook does).
+  class Tap:
+    last = None
+
+  tap = Tap()
+
+  class TapEnv(FakeEnv):
+
+    def step(self, actions):
+      out = super().step(actions)
+      tap.last = np.full(4, float(self.t))  # per-world error = step index
+      return out
+
+  res = benchmark.rollout(TapEnv(), FakePolicy(), MAX_STEPS, 4,
+                          ["bench/err_body_pos"], tap=tap)
+  assert res.step_err.shape == (MAX_STEPS, 4)
+  # World 0 failed at step 3: that step and later are NaN; before = step index.
+  assert np.allclose(res.step_err[:3, 0], [0, 1, 2])
+  assert np.isnan(res.step_err[3:, 0]).all()
+  # World 1 survives: every step recorded.
+  assert np.allclose(res.step_err[:, 1], np.arange(MAX_STEPS))
+  # Action rate: no diff on step 0, then 3.0 while alive.
+  assert np.isnan(res.step_arate[0]).all() and res.step_arate[1, 1] == 3.0
+  # Pooling keeps per-step arrays (worlds concatenated).
+  pooled = benchmark.combine_results([res, res])
+  assert pooled.step_err.shape == (MAX_STEPS, 8)
+  # Without a tap nothing changes for old callers.
+  plain = benchmark.rollout(FakeEnv(), FakePolicy(), MAX_STEPS, 4, ["bench/err_body_pos"])
+  assert plain.step_err is None

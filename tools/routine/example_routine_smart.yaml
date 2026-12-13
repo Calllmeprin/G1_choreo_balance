@@ -1,0 +1,20 @@
+# Same pieces as routine_a, with the opt-in smart transitions (2026-12-11):
+#   match    pick exit/entry frames by pose + velocity similarity (search 2 s)
+#   blend_s  auto = long enough that the blend's peak joint speed <= 3 rad/s
+#   blend    hermite = match both clips' velocities at the join
+# Reference-side result vs fixed 1 s min-jerk (chain_clips.py --compare):
+#   peak joint accel at the 3 clip joins 113/80/72 -> 11/42/35 rad/s^2.
+# Not trained on yet.
+csv_robot: g1_29
+fps: 30
+stance_hold_s: 1.0
+stance_blend_s: 1.5
+blend_s: auto
+blend: hermite
+match: {search_s: 2.0}
+clips:
+  - {csv: ~/g1_choreo_balance/motions/dance1_subject1.csv, start_s: 0, end_s: 28}
+  - {csv: ~/clips/dance2_subject1.csv, start_s: 0, end_s: 27}
+  - {csv: ~/clips/dance2_subject1.csv, start_s: 34, end_s: 45}
+  # different source (GMR, 25 fps): keep the whole clip, only blend
+  - {csv: ~/clips/dance_pexels_gmr.csv, fps: 25, match: false}

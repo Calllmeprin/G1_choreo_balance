@@ -1,0 +1,294 @@
+From a251e810cc46abec1dc26231fa71c23bcdb883aa Mon Sep 17 00:00:00 2001
+From: ness <noreply@local>
+Date: Thu, 10 Dec 2026 22:25:44 +0700
+Subject: [PATCH 5/5] OBS_SPEC: organizer-defined actor observations from a
+ compiled spec JSON
+
+task.g1_env(obs_spec_path=None) / OBS_SPEC env var replaces the actor
+observation group with the listed terms, in order, with per-term history and
+clipping (critic unchanged). New terms: projected_gravity, base_quat,
+ref_joint_pos, ref_joint_vel, joint_pos_abs. Default behaviour unchanged.
+Tests: same obs as default for the default term list, extra terms + history +
+clip, env var + unknown term error.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../tasks/whole_body/tracking/mdp.py          |  42 +++++++
+ .../tasks/whole_body/tracking/task.py         | 106 ++++++++++++++++++
+ .../tasks/whole_body/tracking/task_test.py    |  55 +++++++++
+ 3 files changed, 203 insertions(+)
+
+diff --git a/mujoco_playground/tasks/whole_body/tracking/mdp.py b/mujoco_playground/tasks/whole_body/tracking/mdp.py
+index 68e0133..88dd000 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/mdp.py
++++ b/mujoco_playground/tasks/whole_body/tracking/mdp.py
+@@ -98,6 +98,48 @@ def obs_joint_pos_rel(
+   return qpos - default_joint_pos.to(device=qpos.device, dtype=qpos.dtype)
+ 
+ 
++# --- Extra actor terms for organizer-defined observation specs (OBS_SPEC). ---
++# Only used when task.py builds the actor group from a spec file; the default
++# 8-term layout above is untouched.
++
++
++def _root_quat_w(f: Mapping[str, torch.Tensor]) -> torch.Tensor:
++  """World orientation (w, x, y, z) of the root body (pelvis).
++
++  `body_tracking/body_quat_w` follows TRACKING_BODY_NAMES, whose first entry
++  is the root body (pelvis), the body Unitree mounts its main IMU on.
++  """
++  return f["body_tracking/body_quat_w"][:, 0]
++
++
++def obs_projected_gravity(f: Mapping[str, torch.Tensor]) -> torch.Tensor:
++  """Unit gravity vector expressed in the root (pelvis/IMU) frame."""
++  quat = _root_quat_w(f)
++  gravity = torch.zeros_like(quat[:, :3])
++  gravity[:, 2] = -1.0
++  return pg_math.quat_rotate_inverse(quat, gravity)
++
++
++def obs_base_quat(f: Mapping[str, torch.Tensor]) -> torch.Tensor:
++  """Root orientation in the world, (w, x, y, z), sign fixed to w >= 0.
++
++  q and -q are the same rotation; fixing the sign makes the input a function
++  of the orientation. The export adapter can reorder it to (x, y, z, w).
++  """
++  quat = _root_quat_w(f)
++  return torch.where(quat[:, :1] < 0, -quat, quat)
++
++
++def obs_ref_joint_pos(f: Mapping[str, torch.Tensor]) -> torch.Tensor:
++  """Reference joint positions only (first half of `command`)."""
++  return f["motion/joint_pos_ref"]
++
++
++def obs_ref_joint_vel(f: Mapping[str, torch.Tensor]) -> torch.Tensor:
++  """Reference joint velocities only (second half of `command`)."""
++  return f["motion/joint_vel_ref"]
++
++
+ ##
+ # Rewards.
+ ##
+diff --git a/mujoco_playground/tasks/whole_body/tracking/task.py b/mujoco_playground/tasks/whole_body/tracking/task.py
+index 9560756..ac063b0 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/task.py
++++ b/mujoco_playground/tasks/whole_body/tracking/task.py
+@@ -14,6 +14,9 @@
+ 
+ """Whole-body motion tracking environment for the Unitree G1 using REAF."""
+ 
++import json
++import os
++
+ from mujoco_playground.robots.g1.sim import device as g1_device
+ from mujoco_playground.robots.g1.sim import scene as g1_scene
+ from mujoco_playground.tasks.whole_body.tracking import ghost
+@@ -88,6 +91,97 @@ COM_OFFSET_RANGES: dict[int, tuple[float, float]] = {
+ FOOT_FRICTION_RANGE: tuple[float, float] = (0.3, 1.2)
+ 
+ 
++##
++# Organizer-defined actor observations (OBS_SPEC).
++##
++
++# Actor terms an observation spec may ask for: name -> (factory, size kind).
++# Size kind: an int, or "nj" / "2nj" (multiples of the joint count). Noise is
++# our default for that quantity, in raw (unscaled) units. The names are the
++# canonical ones of the G1_choreo_balance repo (robots/obs_spec.py), which
++# compiles an organizer spec into the JSON this reads.
++def _spec_term_factories(num_joints: int, default_joint_pos: torch.Tensor):
++  """Returns {term name: (callable -> fresh config.Obs, size)}."""
++  nj = num_joints
++
++  def joint_pos_rel():
++    return config.Obs(
++        mdp.obs_joint_pos_rel,
++        default_joint_pos=default_joint_pos,
++        qpos_key="robot/joint_pos",
++    ).configure(noise=noise.uniform(-0.01, 0.01), output_shape=(nj,))
++
++  return {
++      # --- the 8 default terms (same definitions as actor_terms below) ---
++      "command": (lambda: config.Obs(mdp.obs_motion_command).configure(
++          output_shape=(2 * nj,)), 2 * nj),
++      "motion_anchor_pos_b": (lambda: config.Obs(mdp.obs_anchor_pos_b).configure(
++          noise=noise.uniform(-0.25, 0.25), output_shape=(3,)), 3),
++      "motion_anchor_ori_b": (lambda: config.Obs(mdp.obs_anchor_ori_b).configure(
++          noise=noise.uniform(-0.05, 0.05), output_shape=(6,)), 6),
++      "base_lin_vel": (lambda: config.Obs("body_tracking/base_lin_vel").configure(
++          noise=noise.uniform(-0.5, 0.5), output_shape=(3,)), 3),
++      "base_ang_vel": (lambda: config.Obs("body_tracking/base_ang_vel").configure(
++          noise=noise.uniform(-0.2, 0.2), output_shape=(3,)), 3),
++      "joint_pos_rel": (joint_pos_rel, nj),
++      "joint_vel": (lambda: config.Obs("robot/joint_vel").configure(
++          noise=noise.uniform(-0.5, 0.5), output_shape=(nj,)), nj),
++      "last_action": (lambda: config.Obs("action").configure(
++          output_shape=(nj,)), nj),
++      # --- extra terms organizers commonly use ---
++      "projected_gravity": (lambda: config.Obs(mdp.obs_projected_gravity).configure(
++          noise=noise.uniform(-0.05, 0.05), output_shape=(3,)), 3),
++      "base_quat": (lambda: config.Obs(mdp.obs_base_quat).configure(
++          noise=noise.uniform(-0.02, 0.02), output_shape=(4,)), 4),
++      "ref_joint_pos": (lambda: config.Obs(mdp.obs_ref_joint_pos).configure(
++          output_shape=(nj,)), nj),
++      "ref_joint_vel": (lambda: config.Obs(mdp.obs_ref_joint_vel).configure(
++          output_shape=(nj,)), nj),
++      "joint_pos_abs": (lambda: config.Obs("robot/joint_pos").configure(
++          noise=noise.uniform(-0.01, 0.01), output_shape=(nj,)), nj),
++  }
++
++
++def actor_terms_from_spec(
++    spec_path: str, num_joints: int, default_joint_pos: torch.Tensor
++) -> dict[str, config.Obs]:
++  """Builds the actor ObsGroup terms from a compiled observation spec.
++
++  The JSON is written by G1_choreo_balance `robots/obs_spec.py`:
++    {"version": 1, "num_joints": nj, "actor_terms": [
++       {"name": "base_ang_vel", "history": 0, "clip_min": null, "clip_max": null},
++       ...]}
++  Order of the list = concatenation order. `history` H stacks H past frames
++  per term (reaf layout: [t-H, ..., t-1, t], term by term). clip_min/max are
++  per-element lists in raw units, or null. Everything else (joint order,
++  scales, frame-major stacking) is done by the export adapter, not here.
++  """
++  with open(spec_path, encoding="utf-8") as f:
++    spec = json.load(f)
++  if spec.get("version") != 1:
++    raise ValueError(f"{spec_path}: unsupported obs spec version {spec.get('version')}")
++  if spec.get("num_joints") not in (None, num_joints):
++    raise ValueError(
++        f"{spec_path}: compiled for {spec['num_joints']} joints, this robot has"
++        f" {num_joints} (wrong ROBOT / G1_VARIANT?)")
++  factories = _spec_term_factories(num_joints, default_joint_pos)
++  terms: dict[str, config.Obs] = {}
++  for t in spec["actor_terms"]:
++    name = t["name"]
++    if name not in factories:
++      raise ValueError(f"{spec_path}: unknown actor term {name!r};"
++                       f" known: {sorted(factories)}")
++    if name in terms:
++      raise ValueError(f"{spec_path}: actor term {name!r} listed twice")
++    obs = factories[name][0]()
++    if int(t.get("history") or 0) > 0:
++      obs.configure(history_length=int(t["history"]))
++    if t.get("clip_min") is not None or t.get("clip_max") is not None:
++      obs.configure(clip={"min": t.get("clip_min"), "max": t.get("clip_max")})
++    terms[name] = obs
++  return terms
++
++
+ def g1_env(
+     trajectory_path: str | None = None,
+     episode_length_secs: float = 10.0,
+@@ -95,6 +189,7 @@ def g1_env(
+     has_state_estimation: bool = True,
+     enable_ghost: bool = False,
+     xml_uri: str | None = None,
++    obs_spec_path: str | None = None,
+ ) -> config.Environment:
+   """Whole-body motion tracking environment configuration for the Unitree G1.
+ 
+@@ -109,6 +204,10 @@ def g1_env(
+     enable_ghost: If True, attaches a semi-transparent ghost robot that replays
+       the reference trajectory for visualization.
+     xml_uri: Optional asset URI override for the G1 MJCF model.
++    obs_spec_path: Compiled organizer observation spec (JSON, see
++      `actor_terms_from_spec`). Defaults to the OBS_SPEC environment variable;
++      when set, it replaces the actor observations (and has_state_estimation
++      is ignored). The critic is unchanged.
+ 
+   Returns:
+     A `config.Environment` ready to be built with `build.build_env`.
+@@ -390,6 +489,13 @@ def g1_env(
+   if not has_state_estimation:
+     actor_terms.pop("motion_anchor_pos_b")
+     actor_terms.pop("base_lin_vel")
++  # Organizer-defined actor input replaces the default layout (critic stays).
++  if obs_spec_path is None:
++    obs_spec_path = os.environ.get("OBS_SPEC") or None
++  if obs_spec_path:
++    actor_terms = actor_terms_from_spec(
++        obs_spec_path, num_joints, default_joint_pos
++    )
+ 
+   critic_terms = {
+       "command": (
+diff --git a/mujoco_playground/tasks/whole_body/tracking/task_test.py b/mujoco_playground/tasks/whole_body/tracking/task_test.py
+index eb13943..7af66e7 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/task_test.py
++++ b/mujoco_playground/tasks/whole_body/tracking/task_test.py
+@@ -14,6 +14,7 @@
+ 
+ """Tests for whole-body tracking REAF environment and components."""
+ 
++import json
+ import os
+ import tempfile
+ 
+@@ -124,6 +125,60 @@ class TrackingEnvTest(parameterized.TestCase):
+     self.assertEqual(obs["policy"].shape, (1, 154))
+     self.assertEqual(obs["critic"].shape, (1, 286))
+ 
++  def _spec_file(self, terms):
++    path = os.path.join(tempfile.mkdtemp(), "obs_spec.json")
++    with open(path, "w") as f:
++      json.dump({"version": 1, "num_joints": g1_device.NUM_JOINTS,
++                 "actor_terms": terms}, f)
++    return path
++
++  def test_obs_spec_default_layout_is_identical(self):
++    """A spec listing the 8 default terms gives the same actor obs."""
++    names = ["command", "motion_anchor_pos_b", "motion_anchor_ori_b",
++             "base_lin_vel", "base_ang_vel", "joint_pos_rel", "joint_vel",
++             "last_action"]
++    spec = self._spec_file([{"name": n, "history": 0} for n in names])
++    ref = self._build(play=True).reset().observation["policy"]
++    got = self._build(play=True, obs_spec_path=spec).reset().observation["policy"]
++    torch.testing.assert_close(got, ref)
++
++  def test_obs_spec_extra_terms_history_clip(self):
++    nj = g1_device.NUM_JOINTS
++    spec = self._spec_file([
++        {"name": "projected_gravity", "history": 0},
++        {"name": "base_quat", "history": 0},
++        {"name": "ref_joint_pos", "history": 0},
++        {"name": "joint_pos_abs", "history": 0},
++        {"name": "base_ang_vel", "history": 3,
++         "clip_min": [-0.001] * 3, "clip_max": [0.001] * 3},
++    ])
++    env = self._build(play=True, obs_spec_path=spec)
++    obs = env.reset().observation
++    self.assertEqual(obs["policy"].shape, (1, 3 + 4 + 2 * nj + 4 * 3))
++    self.assertEqual(obs["critic"].shape[-1], 2 * nj + 9 + 14 * 9 + 6 + 3 * nj)
++    for _ in range(3):
++      obs = env.step({"action": torch.zeros((1, nj))}).observation
++    x = obs["policy"][0]
++    # standing: gravity points down in the pelvis frame, quat is upright
++    torch.testing.assert_close(x[0:3], torch.tensor([0.0, 0.0, -1.0]),
++                               atol=0.05, rtol=0)
++    self.assertGreater(float(x[3]), 0.99)
++    # ref joint pos of the standing clip == keyframe joints, joint_pos_abs close
++    ref_q, q = x[7:7 + nj], x[7 + nj:7 + 2 * nj]
++    self.assertLess(float((ref_q - q).abs().max()), 0.2)
++    self.assertLessEqual(float(x[7 + 2 * nj:].abs().max()), 0.001 + 1e-7)
++
++  def test_obs_spec_env_var_and_errors(self):
++    spec = self._spec_file([{"name": "base_ang_vel", "history": 0}])
++    os.environ["OBS_SPEC"] = spec
++    try:
++      obs = self._build().reset().observation
++    finally:
++      del os.environ["OBS_SPEC"]
++    self.assertEqual(obs["policy"].shape, (1, 3))
++    with self.assertRaisesRegex(ValueError, "unknown actor term"):
++      task.g1_env(obs_spec_path=self._spec_file([{"name": "foot_contact"}]))
++
+   def test_clip_end_wraps_time_steps(self):
+     built_env = self._build(num_steps=4, play=True)
+     built_env.reset()
+-- 
+2.43.0
+

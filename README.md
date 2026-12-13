@@ -2,7 +2,7 @@
 
 Measuring how accurately and how robustly a Unitree G1 humanoid, trained with reinforcement learning in MuJoCo Playground, reproduces reference motions (a walk and a dance clip) while being pushed.
 
-Submission to the MIT Media Lab **Robot Coding Competition @ Bangkok 2026**. Everything below is measured in simulation, and every measured number in this README comes from a CSV in [`results/`](results/).
+Submission to the MIT Media Lab **Robot Coding Competition @ Bangkok 2026**. For the competition package (policy format, safety gate, pre-submit check, backup) see [SUBMISSION.md](SUBMISSION.md). Everything below is measured in simulation, and every measured number in this README comes from a CSV in [`results/`](results/).
 
 ## Summary
 
@@ -301,3 +301,6 @@ Reference motions, checkpoints and training logs are not in this repository (see
 - **LAFAN1** motion capture data is by Ubisoft and licensed CC BY-NC-ND 4.0. The G1-retargeted version used here is from the Hugging Face dataset `lvhaidong/LAFAN1_Retargeting_Dataset`, which is based on Unitree's retargeting of LAFAN1 using the Interaction Mesh method. We do not redistribute any motion files; the `.csv`, `.npz` and `.pt` files are excluded in `.gitignore`.
 - **Unitree G1** robot model, **MuJoCo** and **MuJoCo Playground** (Google DeepMind), **RSL-RL**. See their repositories for their licenses.
 - Training logs, configs and checksums supplied by the teammate are kept outside this repository.
+- Full list with licenses and what each one means for the submission: [THIRD_PARTY.md](THIRD_PARTY.md).
+
+- `tools/gpustatus.sh`: read-only snapshot: GPU, running trainings (iter, it/s, ETA), queue jobs

@@ -1,0 +1,152 @@
+# REHEARSAL kit E (fake, 11 Dec) = fake starter kit V2: R1, history 3 frame-major newest-first, xyzw quat, qpos, absolute targets, dynamic batch, opset 17. Expected: RETRAIN.
+robot: FAKE V2 Unitree R1 (rehearsal 11 Dec)
+our_robot: r1
+num_joints: 24
+joint_order:
+- left_hip_pitch_joint
+- left_hip_roll_joint
+- left_hip_yaw_joint
+- left_knee_joint
+- left_ankle_pitch_joint
+- left_ankle_roll_joint
+- right_hip_pitch_joint
+- right_hip_roll_joint
+- right_hip_yaw_joint
+- right_knee_joint
+- right_ankle_pitch_joint
+- right_ankle_roll_joint
+- waist_roll_joint
+- waist_yaw_joint
+- left_shoulder_pitch_joint
+- left_shoulder_roll_joint
+- left_shoulder_yaw_joint
+- left_elbow_joint
+- left_wrist_roll_joint
+- right_shoulder_pitch_joint
+- right_shoulder_roll_joint
+- right_shoulder_yaw_joint
+- right_elbow_joint
+- right_wrist_roll_joint
+control_hz: 50
+default_joint_pos:
+- -0.1
+- 0.0
+- 0.0
+- 0.3
+- -0.2
+- 0.0
+- -0.1
+- 0.0
+- 0.0
+- 0.3
+- -0.2
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.3
+- 0.0
+- 0.0
+- 0.0
+- 0.0
+- 0.3
+- 0.0
+kp:
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+- 39.48
+kd:
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+- 2.51
+action:
+  dim: 24
+  type: joint_position_absolute
+  scale: null
+history: 2
+history_layout: frame_major
+history_order: newest_first
+observations:
+- name: base_quat
+  ours: base_quat
+  dim: 4
+  quat_order: xyzw
+- name: base_ang_vel
+  ours: base_ang_vel
+  dim: 3
+- name: joint_pos_abs
+  ours: joint_pos_abs
+  dim: 24
+- name: joint_vel
+  ours: joint_vel
+  dim: 24
+  scale: 0.05
+- name: last_action
+  ours: last_action
+  dim: 24
+- name: ref_joint_pos
+  ours: ref_joint_pos
+  dim: 24
+- name: ref_joint_vel
+  ours: ref_joint_vel
+  dim: 24
+onnx:
+  file_name: policy.onnx
+  opset: 17
+  max_latency_ms: 5
+  inputs:
+  - name: input
+    dtype: float32
+    shape:
+    - batch
+    - 381
+  outputs:
+  - name: output
+    dtype: float32
+    shape:
+    - batch
+    - 24

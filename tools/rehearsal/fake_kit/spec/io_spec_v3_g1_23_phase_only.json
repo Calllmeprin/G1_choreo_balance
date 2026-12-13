@@ -1,0 +1,177 @@
+{
+  "_comment": "FAKE starter kit written by our team on 11 Dec for a rehearsal. Every value is a GUESS, not organizer data. Variant V3: G1 23-DoF, proprioception + motion PHASE only (the organizer plays the reference inside the policy's head, no reference joints as input).",
+  "kit_version": "0.9-rehearsal",
+  "robot": {
+    "name": "unitree_g1_23dof",
+    "mjcf": "robots/g1_23dof/scene_23dof.xml",
+    "actuated_joints": [
+      "left_hip_pitch_joint",
+      "left_hip_roll_joint",
+      "left_hip_yaw_joint",
+      "left_knee_joint",
+      "left_ankle_pitch_joint",
+      "left_ankle_roll_joint",
+      "right_hip_pitch_joint",
+      "right_hip_roll_joint",
+      "right_hip_yaw_joint",
+      "right_knee_joint",
+      "right_ankle_pitch_joint",
+      "right_ankle_roll_joint",
+      "waist_yaw_joint",
+      "left_shoulder_pitch_joint",
+      "left_shoulder_roll_joint",
+      "left_shoulder_yaw_joint",
+      "left_elbow_joint",
+      "left_wrist_roll_joint",
+      "right_shoulder_pitch_joint",
+      "right_shoulder_roll_joint",
+      "right_shoulder_yaw_joint",
+      "right_elbow_joint",
+      "right_wrist_roll_joint"
+    ],
+    "pd_gains": {
+      "kp": {
+        "left_hip_pitch_joint": 40.18,
+        "left_hip_roll_joint": 99.1,
+        "left_hip_yaw_joint": 40.18,
+        "left_knee_joint": 99.1,
+        "left_ankle_pitch_joint": 28.5,
+        "left_ankle_roll_joint": 28.5,
+        "right_hip_pitch_joint": 40.18,
+        "right_hip_roll_joint": 99.1,
+        "right_hip_yaw_joint": 40.18,
+        "right_knee_joint": 99.1,
+        "right_ankle_pitch_joint": 28.5,
+        "right_ankle_roll_joint": 28.5,
+        "waist_yaw_joint": 40.18,
+        "left_shoulder_pitch_joint": 14.25,
+        "left_shoulder_roll_joint": 14.25,
+        "left_shoulder_yaw_joint": 14.25,
+        "left_elbow_joint": 14.25,
+        "left_wrist_roll_joint": 14.25,
+        "right_shoulder_pitch_joint": 14.25,
+        "right_shoulder_roll_joint": 14.25,
+        "right_shoulder_yaw_joint": 14.25,
+        "right_elbow_joint": 14.25,
+        "right_wrist_roll_joint": 14.25
+      },
+      "kd": {
+        "left_hip_pitch_joint": 2.56,
+        "left_hip_roll_joint": 6.31,
+        "left_hip_yaw_joint": 2.56,
+        "left_knee_joint": 6.31,
+        "left_ankle_pitch_joint": 1.81,
+        "left_ankle_roll_joint": 1.81,
+        "right_hip_pitch_joint": 2.56,
+        "right_hip_roll_joint": 6.31,
+        "right_hip_yaw_joint": 2.56,
+        "right_knee_joint": 6.31,
+        "right_ankle_pitch_joint": 1.81,
+        "right_ankle_roll_joint": 1.81,
+        "waist_yaw_joint": 2.56,
+        "left_shoulder_pitch_joint": 0.91,
+        "left_shoulder_roll_joint": 0.91,
+        "left_shoulder_yaw_joint": 0.91,
+        "left_elbow_joint": 0.91,
+        "left_wrist_roll_joint": 0.91,
+        "right_shoulder_pitch_joint": 0.91,
+        "right_shoulder_roll_joint": 0.91,
+        "right_shoulder_yaw_joint": 0.91,
+        "right_elbow_joint": 0.91,
+        "right_wrist_roll_joint": 0.91
+      }
+    },
+    "default_joint_pos": {
+      "left_hip_pitch_joint": -0.1,
+      "left_hip_roll_joint": 0.0,
+      "left_hip_yaw_joint": 0.0,
+      "left_knee_joint": 0.3,
+      "left_ankle_pitch_joint": -0.2,
+      "left_ankle_roll_joint": 0.0,
+      "right_hip_pitch_joint": -0.1,
+      "right_hip_roll_joint": 0.0,
+      "right_hip_yaw_joint": 0.0,
+      "right_knee_joint": 0.3,
+      "right_ankle_pitch_joint": -0.2,
+      "right_ankle_roll_joint": 0.0,
+      "waist_yaw_joint": 0.0,
+      "left_shoulder_pitch_joint": 0.0,
+      "left_shoulder_roll_joint": 0.0,
+      "left_shoulder_yaw_joint": 0.0,
+      "left_elbow_joint": 0.3,
+      "left_wrist_roll_joint": 0.0,
+      "right_shoulder_pitch_joint": 0.0,
+      "right_shoulder_roll_joint": 0.0,
+      "right_shoulder_yaw_joint": 0.0,
+      "right_elbow_joint": 0.3,
+      "right_wrist_roll_joint": 0.0
+    },
+    "imu_site": "imu",
+    "anchor_body": "torso_link"
+  },
+  "control": {
+    "policy_hz": 50,
+    "sim_dt": 0.005
+  },
+  "observation": {
+    "tensor_name": "obs",
+    "shape": [
+      1,
+      77
+    ],
+    "dtype": "float32",
+    "terms": [
+      {
+        "name": "base_ang_vel",
+        "dim": 3
+      },
+      {
+        "name": "projected_gravity",
+        "dim": 3
+      },
+      {
+        "name": "joint_pos",
+        "dim": 23
+      },
+      {
+        "name": "joint_vel",
+        "dim": 23
+      },
+      {
+        "name": "last_action",
+        "dim": 23
+      },
+      {
+        "name": "motion_phase",
+        "dim": 2,
+        "desc": "[sin, cos](2 pi t / T) of the submitted motion"
+      }
+    ],
+    "history": {
+      "length": 1
+    }
+  },
+  "action": {
+    "tensor_name": "actions",
+    "shape": [
+      1,
+      23
+    ],
+    "dtype": "float32",
+    "type": "position_offset",
+    "scale": 0.25,
+    "desc": "q_target = default_joint_pos + 0.25 * action; torque = kp (q_target - q) - kd qdot, clipped to the MJCF ctrlrange"
+  },
+  "submission": {
+    "files": [
+      "policy.onnx",
+      "motion.npz"
+    ],
+    "onnx_single_file": true,
+    "max_file_mb": 50,
+    "opset_max": 20,
+    "max_inference_ms_cpu": 5.0,
+    "batch": "fixed_1"
+  },
+  "motion_format": "motion_format.md"
+}

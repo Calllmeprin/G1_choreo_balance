@@ -1,0 +1,318 @@
+From 66f89812dbb23c7fa4c270f821a9c7524632695a Mon Sep 17 00:00:00 2001
+From: ness <noreply@local>
+Date: Thu, 10 Dec 2026 17:35:51 +0700
+Subject: [PATCH 3/4] G1_VARIANT=r1: Unitree R1 from Unitree's official MJCF
+ (24 real joints), converted to G1 conventions; task hand bodies from device;
+ csv_to_npz scales root for shorter legs
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ mujoco_playground/robots/g1/sim/device.py     | 119 +++++++++++++++++-
+ mujoco_playground/robots/g1/sim/scene.py      |  80 +++++++++++-
+ .../tasks/whole_body/tracking/csv_to_npz.py   |   8 ++
+ .../tasks/whole_body/tracking/task.py         |   7 +-
+ 4 files changed, 204 insertions(+), 10 deletions(-)
+
+diff --git a/mujoco_playground/robots/g1/sim/device.py b/mujoco_playground/robots/g1/sim/device.py
+index b9753af..42e3131 100644
+--- a/mujoco_playground/robots/g1/sim/device.py
++++ b/mujoco_playground/robots/g1/sim/device.py
+@@ -21,6 +21,13 @@ at import time (set it before importing mujoco_playground):
+                 pitch/yaw joints removed (scene.py deletes them, so those
+                 links become rigid at 0 rad, as on the real 23-DoF robot).
+                 Joint order = Unitree 23-DoF DDS motor order.
++  r1            Unitree R1 (PROTOTYPE): Unitree's official MJCF from
++                unitree_mujoco (24 real joints; its 5 dummy joints are
++                deleted). Same joint names as the G1, so G1 code paths and
++                G1-retargeted CSVs work by name. scene.py converts the file to
++                this module's conventions (collision names, IMU sensors,
++                PD actuators). Gains use the file's armature (0.01) and the
++                joints' actuatorfrcrange as effort limits.
+ """
+ 
+ import dataclasses
+@@ -180,8 +187,8 @@ JOINT_NAMES: tuple[str, ...] = (
+ )
+ 
+ G1_VARIANT = os.environ.get("G1_VARIANT", "29")
+-if G1_VARIANT not in ("29", "23"):
+-  raise ValueError(f"G1_VARIANT must be 29 or 23, got {G1_VARIANT!r}")
++if G1_VARIANT not in ("29", "23", "r1"):
++  raise ValueError(f"G1_VARIANT must be 29, 23 or r1, got {G1_VARIANT!r}")
+ 
+ # Joints that exist in g1_mjlab.xml but not on the 23-DoF robot.
+ REMOVED_JOINTS_23: tuple[str, ...] = (
+@@ -192,10 +199,90 @@ REMOVED_JOINTS_23: tuple[str, ...] = (
+     "right_wrist_pitch_joint",
+     "right_wrist_yaw_joint",
+ )
+-REMOVED_JOINTS: tuple[str, ...] = (
+-    REMOVED_JOINTS_23 if G1_VARIANT == "23" else ()
++# R1 MJCF joints that are dummies (range 0, on bodies parked at z = 20 m, kept
++# by Unitree only to fill the 29-slot DDS layout).
++R1_DUMMY_JOINTS: tuple[str, ...] = (
++    "waist_pitch_joint",
++    "left_wrist_pitch_joint",
++    "left_wrist_yaw_joint",
++    "right_wrist_pitch_joint",
++    "right_wrist_yaw_joint",
++)
++R1_DUMMY_BODIES: tuple[str, ...] = (
++    "waist_pitch",
++    "left_wrist_pitch",
++    "left_wrist_yaw",
++    "right_wrist_pitch",
++    "right_wrist_yaw",
+ )
+-JOINT_NAMES = tuple(n for n in JOINT_NAMES if n not in REMOVED_JOINTS)
++# R1 real joints, in the MJCF (= DDS, minus dummies) order.
++R1_JOINT_NAMES: tuple[str, ...] = (
++    "left_hip_pitch_joint",
++    "left_hip_roll_joint",
++    "left_hip_yaw_joint",
++    "left_knee_joint",
++    "left_ankle_pitch_joint",
++    "left_ankle_roll_joint",
++    "right_hip_pitch_joint",
++    "right_hip_roll_joint",
++    "right_hip_yaw_joint",
++    "right_knee_joint",
++    "right_ankle_pitch_joint",
++    "right_ankle_roll_joint",
++    "waist_roll_joint",
++    "waist_yaw_joint",
++    "left_shoulder_pitch_joint",
++    "left_shoulder_roll_joint",
++    "left_shoulder_yaw_joint",
++    "left_elbow_joint",
++    "left_wrist_roll_joint",
++    "right_shoulder_pitch_joint",
++    "right_shoulder_roll_joint",
++    "right_shoulder_yaw_joint",
++    "right_elbow_joint",
++    "right_wrist_roll_joint",
++)
++# R1: armature 0.01 for every joint (MJCF <default>), so one natural frequency
++# gives one kp/kd; effort limits = the joints' actuatorfrcrange (60/50/33 N.m),
++# which is what clamps torque in Unitree's own simulation.
++R1_ARMATURE = 0.01
++R1_STIFFNESS = R1_ARMATURE * NATURAL_FREQ**2
++R1_DAMPING = 2.0 * DAMPING_RATIO * R1_ARMATURE * NATURAL_FREQ
++R1_ACTUATOR_GROUPS: tuple[PositionActuatorGroup, ...] = (
++    PositionActuatorGroup(
++        target_names_expr=(
++            ".*_hip_pitch_joint", ".*_hip_roll_joint", ".*_hip_yaw_joint",
++            ".*_knee_joint", "waist_roll_joint", "waist_yaw_joint",
++            ".*_shoulder_pitch_joint", ".*_shoulder_roll_joint",
++        ),
++        stiffness=R1_STIFFNESS, damping=R1_DAMPING, effort_limit=60.0,
++        armature=R1_ARMATURE,
++    ),
++    PositionActuatorGroup(
++        target_names_expr=(".*_ankle_pitch_joint", ".*_ankle_roll_joint"),
++        stiffness=R1_STIFFNESS, damping=R1_DAMPING, effort_limit=50.0,
++        armature=R1_ARMATURE,
++    ),
++    PositionActuatorGroup(
++        target_names_expr=(
++            ".*_shoulder_yaw_joint", ".*_elbow_joint", ".*_wrist_roll_joint",
++        ),
++        stiffness=R1_STIFFNESS, damping=R1_DAMPING, effort_limit=33.0,
++        armature=R1_ARMATURE,
++    ),
++)
++
++if G1_VARIANT == "23":
++  REMOVED_JOINTS: tuple[str, ...] = REMOVED_JOINTS_23
++elif G1_VARIANT == "r1":
++  REMOVED_JOINTS = R1_DUMMY_JOINTS
++  G1_ACTUATOR_GROUPS = R1_ACTUATOR_GROUPS
++else:
++  REMOVED_JOINTS = ()
++if G1_VARIANT == "r1":
++  JOINT_NAMES = R1_JOINT_NAMES
++else:
++  JOINT_NAMES = tuple(n for n in JOINT_NAMES if n not in REMOVED_JOINTS)
+ 
+ NUM_JOINTS = len(JOINT_NAMES)
+ 
+@@ -212,6 +299,10 @@ ACTION_SCALE_VECTOR: list[float] = [G1_ACTION_SCALE[n] for n in JOINT_NAMES]
+ ##
+ 
+ KNEES_BENT_ROOT_POS = (0.0, 0.0, 0.76)
++if G1_VARIANT == "r1":
++  # Feet on the ground in the bent-knee pose (computed with forward
++  # kinematics of the converted R1 model, 2026-12-10).
++  KNEES_BENT_ROOT_POS = (0.0, 0.0, 0.71)
+ KNEES_BENT_ROOT_QUAT = (1.0, 0.0, 0.0, 0.0)
+ KNEES_BENT_JOINT_POS_PATTERNS: dict[str, float] = {
+     ".*_hip_pitch_joint": -0.312,
+@@ -246,3 +337,21 @@ IMU_ANG_VEL_SENSOR = "imu_ang_vel"
+ ENCODER_BIAS_RANGE: tuple[float, float] = (-0.01, 0.01)
+ 
+ G1_XML_URI = "github:google-deepmind/mujoco_menagerie/unitree_g1/g1_mjlab.xml"
++
++# Hand bodies tracked by the motion task (end effectors).
++HAND_BODY_NAMES: tuple[str, str] = ("left_wrist_yaw_link", "right_wrist_yaw_link")
++
++# G1-retargeted motion CSVs are used for every variant. For a robot with
++# shorter legs, root height and horizontal travel are scaled by the
++# pelvis-to-sole ratio so feet stay on the ground and steps keep their length.
++CSV_ROOT_SCALE = 1.0
++
++if G1_VARIANT == "r1":
++  R1_MJCF_COMMIT = "1eb6642e3f3fdfb7fb13a9794fd6a2dd93ea0e7d"
++  G1_XML_URI = (
++      "github:unitreerobotics/unitree_mujoco/unitree_robots/r1/R1_C++.xml"
++      f"?commit={R1_MJCF_COMMIT}"
++  )
++  HAND_BODY_NAMES = ("left_wrist_roll_link", "right_wrist_roll_link")
++  # pelvis-to-sole at the zero pose (foot collision geoms): R1 0.7426 m, G1 0.7919 m.
++  CSV_ROOT_SCALE = 0.7426 / 0.7919
+diff --git a/mujoco_playground/robots/g1/sim/scene.py b/mujoco_playground/robots/g1/sim/scene.py
+index 74083bc..728c78e 100644
+--- a/mujoco_playground/robots/g1/sim/scene.py
++++ b/mujoco_playground/robots/g1/sim/scene.py
+@@ -17,6 +17,7 @@
+ import re
+ 
+ import mujoco
++import numpy as np
+ from mujoco_playground import asset
+ from mujoco_playground.robots.g1.sim import device
+ from reaf.simulation.torch import mujoco_types
+@@ -115,10 +116,87 @@ def _remove_joints(spec: mujoco.MjSpec) -> None:
+     spec.delete(spec.joint(name))
+ 
+ 
++def _quat_to_mat(q) -> np.ndarray:
++  m = np.zeros(9)
++  mujoco.mju_quat2Mat(m, np.asarray(q, dtype=np.float64))
++  return m.reshape(3, 3)
++
++
++def _convert_r1(spec: mujoco.MjSpec) -> None:
++  """Brings Unitree's R1 MJCF to this module's conventions (G1_VARIANT=r1).
++
++  * drops Unitree's torque motors and sensors (we add PD actuators + IMU),
++  * deletes the 5 dummy bodies/joints parked at z = 20 m,
++  * names collision geoms `*_collision`; the foot box + 4 spheres become
++    `{side}_foot1..5_collision` (FOOT_GEOM_REGEX), every other collision
++    mesh is replaced by a capsule fitted to the mesh's bounding box (mesh
++    colliders are slow on GPU and the G1 model uses capsules too),
++  * adds `imu_ang_vel` (gyro) and `imu_lin_vel` (velocimeter) on site `imu`.
++  """
++  for a in list(spec.actuators):
++    spec.delete(a)
++  for s in list(spec.sensors):
++    spec.delete(s)
++  for b in device.R1_DUMMY_BODIES:
++    spec.delete(spec.body(b))
++
++  # Name every collision geom so it can be found after compiling.
++  counts: dict[str, int] = {}
++  for geom in spec.geoms:
++    if geom.contype == 0 and geom.conaffinity == 0:
++      continue
++    body = geom.parent.name
++    side = body.split("_")[0]
++    if body.endswith("_ankle_roll_link"):
++      counts[body] = counts.get(body, 0) + 1
++      geom.name = f"{side}_foot{counts[body]}_collision"
++    else:
++      counts[body] = counts.get(body, 0) + 1
++      geom.name = f"{body}_{counts[body]}_collision"
++
++  model = spec.compile()
++  for geom in spec.geoms:
++    if not geom.name.endswith("_collision") or "_foot" in geom.name:
++      continue
++    if geom.type != mujoco.mjtGeom.mjGEOM_MESH:
++      continue
++    g = model.geom(geom.name).id
++    mid = model.geom_dataid[g]
++    adr, num = model.mesh_vertadr[mid], model.mesh_vertnum[mid]
++    verts = model.mesh_vert[adr : adr + num].astype(np.float64)
++    pts = verts @ _quat_to_mat(model.geom_quat[g]).T + model.geom_pos[g]
++    lo, hi = pts.min(0), pts.max(0)
++    ext = hi - lo
++    k = int(np.argmax(ext))
++    others = [i for i in range(3) if i != k]
++    radius = 0.5 * float(np.mean(ext[others]))
++    center = 0.5 * (lo + hi)
++    half = max(0.5 * ext[k] - radius, 1e-3)
++    a, b = center.copy(), center.copy()
++    a[k] -= half
++    b[k] += half
++    geom.type = mujoco.mjtGeom.mjGEOM_CAPSULE
++    geom.meshname = ""
++    geom.pos = [0.0, 0.0, 0.0]
++    geom.quat = [1.0, 0.0, 0.0, 0.0]
++    geom.fromto = list(a) + list(b)
++    geom.size = [radius, 0.0, 0.0]
++
++  site = mujoco.mjtObj.mjOBJ_SITE
++  spec.add_sensor(name=device.IMU_ANG_VEL_SENSOR,
++                  type=mujoco.mjtSensor.mjSENS_GYRO, objtype=site, objname="imu")
++  spec.add_sensor(name=device.IMU_LIN_VEL_SENSOR,
++                  type=mujoco.mjtSensor.mjSENS_VELOCIMETER, objtype=site,
++                  objname="imu")
++
++
+ def g1_robot_spec(xml_uri: str | None = None) -> mujoco.MjSpec:
+   """Builds the G1 robot MjSpec with collision, actuators, and keyframe."""
+   spec = asset.get(xml_uri or device.G1_XML_URI).spec()
+-  _remove_joints(spec)
++  if device.G1_VARIANT == "r1":
++    _convert_r1(spec)
++  else:
++    _remove_joints(spec)
+   _apply_full_collision(spec)
+   _add_actuators(spec)
+   _add_init_state_keyframe(spec)
+diff --git a/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py b/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
+index b4e72e3..7dd550b 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
++++ b/mujoco_playground/tasks/whole_body/tracking/csv_to_npz.py
+@@ -109,6 +109,14 @@ def load_and_interpolate(csv_path, in_fps, out_fps):
+   base_quat_xyzw = motion[:, 3:7]
+   joint_pos = motion[:, 7:]
+   joint_pos = _select_joint_columns(joint_pos)
++  if g1_device.CSV_ROOT_SCALE != 1.0:
++    # G1-retargeted clip on a smaller robot: scale height and horizontal
++    # travel (about the first frame) by the leg-length ratio.
++    k = g1_device.CSV_ROOT_SCALE
++    base_pos = base_pos.copy()
++    base_pos[:, :2] = base_pos[0, :2] + k * (base_pos[:, :2] - base_pos[0, :2])
++    base_pos[:, 2] *= k
++    print(f"Root position scaled by {k:.4f} (G1_VARIANT={g1_device.G1_VARIANT})")
+ 
+   frames = motion.shape[0]
+   duration = (frames - 1) / in_fps
+diff --git a/mujoco_playground/tasks/whole_body/tracking/task.py b/mujoco_playground/tasks/whole_body/tracking/task.py
+index 7a4de03..9560756 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/task.py
++++ b/mujoco_playground/tasks/whole_body/tracking/task.py
+@@ -50,16 +50,15 @@ TRACKING_BODY_NAMES: tuple[str, ...] = (
+     "torso_link",
+     "left_shoulder_roll_link",
+     "left_elbow_link",
+-    "left_wrist_yaw_link",
++    g1_device.HAND_BODY_NAMES[0],  # left_wrist_yaw_link (R1: wrist_roll)
+     "right_shoulder_roll_link",
+     "right_elbow_link",
+-    "right_wrist_yaw_link",
++    g1_device.HAND_BODY_NAMES[1],
+ )
+ EE_BODY_NAMES: tuple[str, ...] = (
+     "left_ankle_roll_link",
+     "right_ankle_roll_link",
+-    "left_wrist_yaw_link",
+-    "right_wrist_yaw_link",
++    *g1_device.HAND_BODY_NAMES,
+ )
+ 
+ VELOCITY_RANGE: dict[str, tuple[float, float]] = {
+-- 
+2.43.0
+

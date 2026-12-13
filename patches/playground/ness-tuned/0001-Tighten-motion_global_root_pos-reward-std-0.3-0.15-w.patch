@@ -1,0 +1,30 @@
+From a64988cd4c55981fca99331339a5e91d83e31a52 Mon Sep 17 00:00:00 2001
+From: Nessilar01 <68011587@kmitl.ac.th>
+Date: Tue, 1 Dec 2026 00:11:17 +0700
+Subject: [PATCH] Tighten motion_global_root_pos reward (std 0.3->0.15, weight
+ 0.5->1.0)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wg79P1XLzjKJsmwm84tENq
+---
+ mujoco_playground/tasks/whole_body/tracking/task.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/mujoco_playground/tasks/whole_body/tracking/task.py b/mujoco_playground/tasks/whole_body/tracking/task.py
+index 7758726..7d38f27 100644
+--- a/mujoco_playground/tasks/whole_body/tracking/task.py
++++ b/mujoco_playground/tasks/whole_body/tracking/task.py
+@@ -226,8 +226,8 @@ def g1_env(
+   rewards = {
+       "motion_global_root_pos": config.Reward(
+           mdp.reward_motion_global_anchor_pos,
+-          std=0.3,
+-          weight=0.5,
++          std=0.15,
++          weight=1.0,
+       ),
+       "motion_global_root_ori": config.Reward(
+           mdp.reward_motion_global_anchor_ori,
+-- 
+2.43.0
+

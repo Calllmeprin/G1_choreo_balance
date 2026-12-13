@@ -13,3 +13,4 @@ results/smoke/
 
 # pipeline outputs (checkpoints, videos, timing log)
 runs/
+.venv-tools/
