@@ -423,3 +423,9 @@ def test_timing_and_estimator_scenarios_run():
               "rate_40hz,drop_5pct,se_linvel_bias_0p1",
               ["--config", os.path.join(HERE, "extra_timing.yaml"),
                "--config", os.path.join(HERE, "extra_estimator.yaml")]) == 0
+
+
+def test_prince_drift_above_1x_only_warns():
+  sc = config.load_config(profile="prince", push_scales=[0, 1, 2])["scenarios"]
+  assert "drift_xy_max" in sc["push_2x"]["warn_only"]
+  assert "drift_xy_max" not in sc["push_1x"]["warn_only"]

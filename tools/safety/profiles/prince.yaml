@@ -20,6 +20,7 @@
 #    only "torso height off reference > 0.25 m";
 #  - torque saturation = worst JOINT's fraction of steps, not the fraction of
 #    all joint-steps.
+# Drift on the floor above 1x push only WARNs (stage size unknown).
 # Our-only checks (soft range, action rms/jerk, tilt, contacts) are INFO here.
 _replace: [scenarios]
 
@@ -55,6 +56,7 @@ push_sweep:
       warn_only: *warn
     - max_push: .inf       # above 1x only survival counts
       min_survival: 0.9
+      warn_only: [drift_xy_max]   # until the organizers give the stage size
       thresholds: {joint_limit_margin_min_rad: null, torque_sat_frac_max: null,
                    action_rate_max_rad: null, startup_jump_max_rad: null,
                    joint_vel_max_rad_s: null}

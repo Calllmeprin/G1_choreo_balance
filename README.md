@@ -302,3 +302,5 @@ Reference motions, checkpoints and training logs are not in this repository (see
 - **Unitree G1** robot model, **MuJoCo** and **MuJoCo Playground** (Google DeepMind), **RSL-RL**. See their repositories for their licenses.
 - Training logs, configs and checksums supplied by the teammate are kept outside this repository.
 - Full list with licenses and what each one means for the submission: [THIRD_PARTY.md](THIRD_PARTY.md).
+
+- `tools/gpustatus.sh`: read-only snapshot: GPU, running trainings (iter, it/s, ETA), queue jobs
