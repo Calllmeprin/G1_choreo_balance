@@ -31,6 +31,9 @@ The DR spec is a comma list of component names or profile names:
             (feet have contact priority, so this IS the foot-floor friction;
             nominal 0.6, the safety gate's x0.5 = 0.3 sat on the old edge),
             plus joint dry friction (frictionloss) +U(0, 0.2) Nm per joint
+  obsdelay  sensor latency 0-20 ms (0-1 control step) on joint pos/vel and IMU
+            base lin/ang vel, lag per world, resampled at every reset
+  rate2     action_rate_l2 weight x2 (-0.1 -> -0.2), training only
   obsnoise  per-step policy observation noise bounds x1.5
 
   robust    = delay,gains,mass,friction,obsnoise
@@ -66,6 +69,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -76,7 +80,10 @@ from typing import Any
 @dataclasses.dataclass(frozen=True)
 class Ranges:
   """Numbers used by each component (seconds, scale factors, kg, Nm)."""
-  delay_s: tuple[float, float] = (0.0, 0.040)
+  # Max overridable per run (DR_DELAY_MAX_S, DR_OBS_DELAY_MAX_S) so the
+  # value lands in dr.json via describe(); defaults keep old runs identical.
+  delay_s: tuple[float, float] = (0.0, float(os.environ.get("DR_DELAY_MAX_S", "0.040")))
+  obs_delay_s: tuple[float, float] = (0.0, float(os.environ.get("DR_OBS_DELAY_MAX_S", "0.020")))
   kp_scale: tuple[float, float] = (0.8, 1.2)
   kd_scale: tuple[float, float] = (0.8, 1.2)
   link_mass_scale: tuple[float, float] = (0.9, 1.1)
@@ -86,13 +93,14 @@ class Ranges:
   obs_noise_mult: float = 1.5
   lpf_alpha: float = 0.5
   action_rate_weight_mult: float = 5.0
+  rate2_weight_mult: float = 2.0
   joint_limit_weight_mult: float = 3.0
 
 
 RANGES = Ranges()
 
-COMPONENTS = ("delay", "gains", "mass", "friction", "obsnoise", "smooth",
-              "lpf", "cliptargets")
+COMPONENTS = ("delay", "obsdelay", "gains", "mass", "friction", "obsnoise",
+              "smooth", "rate2", "lpf", "cliptargets")
 CONTRACT = ("lpf", "cliptargets")   # must also be applied at eval/export
 ROBUST = ("delay", "gains", "mass", "friction", "obsnoise")
 PROFILES = {
@@ -146,6 +154,9 @@ def describe(components: tuple[str, ...], r: Ranges = RANGES) -> dict[str, Any]:
   d: dict[str, Any] = {"label": label(components), "components": list(components)}
   if "delay" in components:
     d["action_delay_s"] = list(r.delay_s)
+  if "obsdelay" in components:
+    d["obs_delay_s"] = list(r.obs_delay_s)
+    d["obs_delay_keys"] = list(OBS_DELAY_KEYS)
   if "gains" in components:
     d["kp_scale"], d["kd_scale"] = list(r.kp_scale), list(r.kd_scale)
   if "mass" in components:
@@ -159,6 +170,8 @@ def describe(components: tuple[str, ...], r: Ranges = RANGES) -> dict[str, Any]:
   if "smooth" in components:
     d["action_rate_weight_mult"] = r.action_rate_weight_mult
     d["joint_limit_weight_mult"] = r.joint_limit_weight_mult
+  if "rate2" in components:
+    d["action_rate_weight_mult"] = r.rate2_weight_mult
   if "lpf" in components:
     d["lpf_alpha"] = r.lpf_alpha
   if "cliptargets" in components:
@@ -256,6 +269,14 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
         processors.StochasticSubstepCommands,
         keys="robot/ctrl", delay=tuple(r.delay_s))
 
+  # --- 3b') sensor latency on the proprioceptive readings (joint pos/vel,
+  #     IMU base vel), lag sampled per world at every reset, 5 ms substep
+  #     resolution. Not the body poses: the tracking rewards read those.
+  if "obsdelay" in components:
+    cfg.device_layer.substep_measurement_processors["dr_obs_delay"] = flat_scene.Component(
+        processors.StochasticSubstepMeasurements,
+        keys=OBS_DELAY_KEYS, delay=tuple(r.obs_delay_s))
+
   # --- 3c) stronger per-step obs noise (policy group only; the critic is
   #     noise-free by design, and play mode turns policy noise off anyway).
   if "obsnoise" in components:
@@ -267,6 +288,8 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
     rw = cfg.task_layer.rewards
     rw["action_rate_l2"].weight *= r.action_rate_weight_mult
     rw["joint_limit"].weight *= r.joint_limit_weight_mult
+  if "rate2" in components:
+    cfg.task_layer.rewards["action_rate_l2"].weight *= r.rate2_weight_mult
 
   # --- 3e) policy-contract components: low-pass and/or target clamp, done by
   #     one action processor; the "actions" observation shows its output.
@@ -290,6 +313,9 @@ def apply(cfg: Any, components: tuple[str, ...], r: Ranges = RANGES) -> Any:
       terms[names[0]] = filtered_action_obs(flat_scene, terms[names[0]], key)
   return cfg
 
+
+OBS_DELAY_KEYS = ("robot/joint_pos", "robot/joint_vel",
+                  "body_tracking/base_ang_vel", "body_tracking/base_lin_vel")
 
 # Names of the "last action" observation term: default task / OBS_SPEC group.
 LAST_ACTION_TERM_KEYS = ("actions", "last_action")
