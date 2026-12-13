@@ -10,6 +10,7 @@ compiled adapter maps one onto the other exactly.
 """
 
 import copy
+import json
 import glob
 import os
 import sys
@@ -147,6 +148,10 @@ def test_expected_paths():
   plans = {os.path.basename(p)[0]: obs_spec.load_plan(p) for p in KITS}
   assert not plans["A"].retrain_needed and plans["A"].matches_default == "with_se"
   assert plans["B"].retrain_needed and plans["C"].retrain_needed
+  # D = fake kit V1: command split into ref_joint_pos + ref_joint_vel must
+  # still reuse default-layout checkpoints (was RETRAIN before 11 Dec).
+  assert not plans["D"].retrain_needed and plans["D"].matches_default == "with_se"
+  assert plans["E"].retrain_needed
   ex = obs_spec.load_plan(EXAMPLE, "g1_29")
   assert np.array_equal(ex.obs_perm, np.arange(160))
   assert np.allclose(ex.obs_mul, 1) and np.allclose(ex.obs_add, 0)
@@ -226,3 +231,30 @@ def test_onnx_adapter_rejects_wrong_width(tmp_path):
   src = _mlp_onnx(tmp_path / "t.onnx", 130, 23)      # default layout, but B needs 427
   with pytest.raises(ValueError, match="427"):
     onnx_io_adapter.adapt_file(src, plan, str(tmp_path / "o.onnx"))
+
+
+def test_warm_start_check_catches_same_width_layout_swap(tmp_path):
+  """Two layouts of equal width load without a shape error: the guard must
+  still refuse a warm start across them (new_clip.sh calls warmcheck)."""
+  robot = robot_config.load("g1_23")
+  base = _read(os.path.join(REPO, "robots", "kits", "rehearsal", "D_g1_23_split_command_v1.yaml"))
+  swap = copy.deepcopy(base)                    # base_lin_vel (3) -> projected_gravity (3)
+  for o in swap["observations"]:
+    if o["name"] == "base_lin_vel":
+      o["name"], o["ours"] = "projected_gravity", "projected_gravity"
+  runs = {}
+  for name, spec in (("default_like", base), ("swapped", swap)):
+    run = tmp_path / name
+    (run / "train").mkdir(parents=True)
+    (run / "train" / "model_99.pt").write_bytes(b"")
+    plan = obs_spec.resolve(spec, robot, name)
+    (run / "obs_spec_train.json").write_text(json.dumps(plan.train_json(robot.nj)))
+    runs[name] = run
+  assert obs_spec.resolve(swap, robot).train_dim == obs_spec.resolve(base, robot).train_dim
+  ck = lambda n: str(runs[n] / "train" / "model_99.pt")
+  js = lambda n: str(runs[n] / "obs_spec_train.json")
+  assert obs_spec.warm_start_check(ck("swapped"), js("swapped"), robot) is None
+  assert obs_spec.warm_start_check(ck("swapped"), None, robot)            # kit ckpt, no KIT_SPEC
+  assert obs_spec.warm_start_check(ck("swapped"), js("default_like"), robot)
+  # D compiles to our default layout: default checkpoints stay warm-startable
+  assert obs_spec.warm_start_check(ck("default_like"), None, robot) is None

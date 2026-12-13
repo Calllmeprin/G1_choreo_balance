@@ -205,3 +205,41 @@ def test_resume_full_patch_on_real_rsl_rl(monkeypatch, tmp_path):
     assert seen["critic"] is True and stub.current_learning_iteration == 7
   finally:
     runners.OnPolicyRunner.load = orig
+
+
+@needs_bash
+@pytest.mark.parametrize("bf16", ["1", None])
+def test_bf16_flag_reaches_trainer_only_when_set(tmp_path, repo, bf16):
+  extra = {"BF16": bf16} if bf16 else {}
+  env, clip = make_env(tmp_path, **extra)
+  if not bf16:
+    env.pop("BF16", None)                              # caller's shell must not leak in
+  p = subprocess.run(["bash", os.path.join(repo, "pipeline", "new_clip.sh"), str(clip), "4"],
+                     env=env, capture_output=True, text=True, cwd=repo, timeout=300)
+  assert p.returncode == 0, p.stdout[-2000:]
+  line = (tmp_path / "fake.log").read_text()
+  assert ("--use_bfloat16" in line) == bool(bf16)
+  assert ('"nworld": 4096' in line)                  # default NWORLD unchanged
+
+
+@needs_bash
+@pytest.mark.parametrize("force", [None, "1"])
+def test_bf16_with_warm_start_is_refused(tmp_path, repo, force):
+  # bf16 fine-tune from a trained checkpoint diverged (value loss 2.5e9, NaN)
+  # in the 11 Dec GPU A/B: the pipeline must refuse it unless forced.
+  import torch
+  ck = tmp_path / "init.pt"
+  torch.save({"actor_state_dict": {}, "iter": 10}, ck)
+  extra = {"BF16": "1"}
+  if force:
+    extra["BF16_FORCE"] = force
+  env, clip = make_env(tmp_path, **extra)
+  if not force:
+    env.pop("BF16_FORCE", None)
+  p = subprocess.run(["bash", os.path.join(repo, "pipeline", "new_clip.sh"), str(clip), "4", str(ck)],
+                     env=env, capture_output=True, text=True, cwd=repo, timeout=300)
+  if force:
+    assert "diverges" not in p.stdout
+  else:
+    assert p.returncode == 1 and "diverges" in p.stdout
+    assert not (tmp_path / "fake.log").exists()        # trainer never started

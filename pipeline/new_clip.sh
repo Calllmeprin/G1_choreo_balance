@@ -50,6 +50,16 @@
 #                lint may flag tilted_root where drop did not. Compromise:
 #   RETARGET_TORSO_BLEND  0..1 (default 1.0) share of the source torso
 #                orientation the IK matches; 0.5 = half way from drop.
+#   BF16=1       opt-in: bfloat16 autocast for the PPO update (train.py
+#                --use_bfloat16; sim + rollout stay fp32). Measured 11 Dec on
+#                g23 walk1: +11% steps/s at 4096 envs, +51% with NWORLD=16384.
+#                No-op without a bf16 GPU.
+#                !! NEVER with a warm start (3rd arg INIT_CKPT): GPU A/B 11 Dec
+#                fine-tuning a trained policy with bf16 diverged on both seeds
+#                (value loss 2.5e9 at iter 2, NaN, survival 0; fp32 = 1.000),
+#                for only ~13% speed. See docs/gpu_tuning.md sec 6 (PR #4).
+#                new_clip.sh refuses BF16=1 + INIT_CKPT unless BF16_FORCE=1.
+#                Scratch-run quality is also unverified.
 #   AUTO_RESUME=1  opt-in: if the trainer dies (CUDA error, OOM kill, NaN...),
 #                restart it from the newest LOADABLE checkpoint of this run,
 #                actor+critic+optimizer+iteration (pipeline/resume.py), up to
@@ -81,6 +91,14 @@ INIT_CKPT="${3:-}"
 if [[ -n "$INIT_CKPT" && ! -f "$INIT_CKPT" ]]; then
   echo "!! checkpoint not found: $INIT_CKPT"; exit 1
 fi
+# bf16 + warm start diverged in the 11 Dec GPU A/B (value loss 2.5e9, NaN,
+# survival 0 on both seeds). Refuse it before any work is done.
+if [[ "${BF16:-0}" == 1 && -n "$INIT_CKPT" && "${BF16_FORCE:-0}" != 1 ]]; then
+  echo "!! BF16=1 with a warm start (INIT_CKPT) diverges: value loss 2.5e9 -> NaN,"
+  echo "!! survival 0 in the 11 Dec A/B (docs/gpu_tuning.md sec 6). Drop BF16=1."
+  echo "!! (BF16_FORCE=1 overrides, for experiments only)"
+  exit 1
+fi
 # NO_SE=1 builds a 154-wide actor input; every checkpoint trained with the
 # default env is 160 wide, so loading it fails on a shape mismatch.
 if [[ -n "$INIT_CKPT" && "${NO_SE:-0}" == 1 ]]; then
@@ -94,6 +112,17 @@ REPO="$(dirname "$HERE")"
 MJP_DIR="${MJP_DIR:-$HOME/mujoco_playground}"
 PY="${PY:-$MJP_DIR/.venv/bin/python}"
 DEVICE="${DEVICE:-cuda:0}"
+# DEVICE=cpu must not touch the GPU at all: warp/torch still opened a CUDA
+# context in every step (11 Dec: CPU smokes slowed the night queue 0.87 -> 1.12
+# s/iter). Hide the GPU unless the caller chose devices explicitly.
+if [[ "$DEVICE" == cpu && -z "${CUDA_VISIBLE_DEVICES+x}" ]]; then
+  export CUDA_VISIBLE_DEVICES= JAX_PLATFORMS=cpu
+  # NVIDIA's EGL also opens a GPU context for the demo render: use mesa's.
+  MESA_EGL=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+  if [[ -f "$MESA_EGL" && -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ]]; then
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_EGL"
+  fi
+fi
 NWORLD="${NWORLD:-4096}"
 SAVE_EVERY="${SAVE_EVERY:-100}"
 SEED="${SEED:-0}"
@@ -135,7 +164,7 @@ if [[ -z "${RESUME_RUN:-}" ]]; then
     for v in MJP_DIR PY DEVICE NWORLD SAVE_EVERY SEED NO_SE EXPORT ROBOT FORCE MONITOR \
              MONITOR_EVERY KIT_SPEC TOOLS_PY DR EVAL_DR PUSH_MULT EVAL_MAX_S SEAMS \
              START_S END_S SPEED CSV_FPS CLEAN RETARGET RETARGET_TORSO_BLEND \
-             AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT \
+             AUTO_RESUME AUTO_RESUME_MAX AUTO_RESUME_WAIT BF16 BF16_FORCE \
              MUJOCO_GL PYTHONPATH MUJOCO_PLAYGROUND_LOCAL_DIR CUDA_VISIBLE_DEVICES; do
       [[ -n "${!v+x}" ]] && printf 'export %s=%q\n' "$v" "${!v}"
     done
@@ -161,6 +190,12 @@ if [[ -n "${KIT_SPEC:-}" ]]; then
   export OBS_SPEC="$RUN/obs_spec_train.json"
 elif [[ -n "${OBS_SPEC:-}" ]]; then
   echo "!! OBS_SPEC is set without KIT_SPEC; unset it or set KIT_SPEC"; exit 1
+fi
+# Warm start across input layouts: a width change fails at load, but two
+# layouts of the SAME width load silently and train on the wrong meaning
+# (rehearsal 11 Dec: runbook job 2 warm-started a kit run without KIT_SPEC).
+if [[ -n "$INIT_CKPT" ]]; then
+  ( cd "$REPO" && "$PY" robots/obs_spec.py warmcheck "$INIT_CKPT" "${OBS_SPEC:-}" "$ROBOT" ) || exit 1
 fi
 stamp "start robot=$ROBOT kit=${KIT_SPEC:-none}"
 
@@ -297,6 +332,7 @@ train_args() {  # $1 = iterations to run, $2 = --resume_path ("" = scratch)
               --env_overrides="$ENV_OV"
               --overrides="{\"max_iterations\": $1, \"save_interval\": $SAVE_EVERY, \"nworld\": $NWORLD}")
   [[ -n "$2" ]] && TRAIN_ARGS+=(--resume_path="$2")
+  [[ "${BF16:-0}" == 1 ]] && TRAIN_ARGS+=(--use_bfloat16)
   return 0
 }
 
@@ -317,7 +353,14 @@ if [[ "$RESUMING" == 1 && ! -f "$RUN/start_iter" ]]; then
   fi
 fi
 
-stamp "train start ($ITERS iters, $NWORLD envs${RESUME_RUN:+, resume})"
+if [[ "${BF16:-0}" == 1 && "$DEVICE" != cuda* ]]; then
+  echo "== BF16=1 on DEVICE=$DEVICE: train.py only autocasts on a bf16 CUDA GPU -> no effect"
+fi
+if [[ "${BF16:-0}" == 1 && "${AUTO_RESUME:-0}" == 1 ]]; then
+  echo "!! BF16=1 + AUTO_RESUME=1: a resume reloads a checkpoint, the case that"
+  echo "!! diverged in the bf16 A/B. Check value loss after any resume."
+fi
+stamp "train start ($ITERS iters, $NWORLD envs${BF16:+, bf16=$BF16}${RESUME_RUN:+, resume})"
 TRAIN_S=0; RESUMES=0
 while :; do
   FROM="$INIT_CKPT"; LEFT="$ITERS"; FULL=0
@@ -467,6 +510,6 @@ fi
   "end_s=${END_S:-}" "speed=${SPEED:-1.0}" "iters=$ITERS" "init=${INIT_CKPT:+warm}" \
   "branch=$BRANCH" "commit=$COMMIT" "device=$DEVICE" "nworld=$NWORLD" \
   "train_s=$TRAIN_S" "eval_s=$EVAL_S" "dr=$DR_LABEL" "push_mult=${PUSH_MULT:-}" \
-  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" "resumes=$RESUMES${RESUME_RUN:+ +run}" || echo "!! report failed; see log"
+  "eval_dr=${EVAL_DR:-}" "ep_secs=$EP_SECS" "robot=$ROBOT" "bf16=${BF16:-0}" "resumes=$RESUMES${RESUME_RUN:+ +run}" || echo "!! report failed; see log"
 echo done > "$RUN/run_state"
 echo "== done."
