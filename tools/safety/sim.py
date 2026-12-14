@@ -110,7 +110,7 @@ def obs_terms_from_train_spec(path: str, nj: int) -> list:
   sizes = {"command": 2 * nj, "motion_anchor_pos_b": 3, "motion_anchor_ori_b": 6,
            "base_lin_vel": 3, "base_ang_vel": 3, "joint_pos_rel": nj,
            "joint_vel": nj, "last_action": nj, "projected_gravity": 3,
-           "base_quat": 4, "ref_joint_pos": nj, "ref_joint_vel": nj,
+           "base_quat": 4, "phase": 2, "ref_joint_pos": nj, "ref_joint_vel": nj,
            "joint_pos_abs": nj}
   out = []
   for t in d["actor_terms"]:
@@ -298,6 +298,8 @@ OBS_TERMS: dict[str, Callable] = {
     "ref_joint_pos": lambda c: c.motion["joint_pos"][c.t],
     "ref_joint_vel": lambda c: c.motion["joint_vel"][c.t],
     "joint_pos_abs": lambda c: c.sm.data.qpos[c.sm.qadr],
+    "phase": lambda c: (lambda a: np.array([np.sin(a), np.cos(a)]))(
+        2.0 * np.pi * c.t / len(c.motion["joint_pos"])),
 }
 
 
