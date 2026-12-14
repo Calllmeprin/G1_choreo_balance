@@ -57,7 +57,7 @@ Both profiles `ness` and `prince`. Failures below are smoothness gates, not fall
 | cross_leg | model_8699 | pass with warnings | pass with warnings |
 | single_leg (no lift) | model_8600 | pass with warnings | pass with warnings |
 | single_leg_r2 (lifts) | model_10198 | FAIL (smoothness) | pass with warnings |
-| medley_scratch | model_2499 | FAIL (push_1x action rate 1.206 > 1.2) | pass with warnings |
+| medley_scratch | model_2200 | pass with warnings | pass with warnings (later checkpoints fail `ness` push_1x action rate) |
 
 Checkpoints: `runs/thai_pretrain_1214/run_<name>/train/model_<N>.pt`, ONNX in `run_<name>/export/` (final)
 or `run_<name>/screen/model_<N>/export/`. Backup: `~/backup_thai_1214/`.
