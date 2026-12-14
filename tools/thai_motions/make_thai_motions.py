@@ -172,9 +172,72 @@ def cross_leg():
   return c
 
 
+def step_tap():
+  """Heel-first step forward, side step, toe touch in front and toe taps."""
+  c = Clip().to(1.0, 0.3, z=-0.06, l=WONG_MID, r=WONG_LOW)
+  for side, other, w in (("r", "l", 1.0), ("l", "r", -1.0)):
+    fk, out = side + "f", (-1.0 if side == "r" else 1.0)
+    c.to(1.6, weight=w)
+    # step forward: heel first (toe up), then flat, then take the weight
+    c.to(0.8, **{fk: foot(dx=0.10, dz=0.07)})
+    c.to(0.7, **{fk: foot(dx=0.20, dz=0.03, pitch=-0.25), side: FRONT})
+    c.to(0.6, 0.3, **{fk: foot(dx=0.20)})
+    c.to(1.2, 0.8, weight=0.0, z=-0.11, **{other: WONG_HIGH})
+    c.to(1.4, weight=w, z=-0.06)
+    c.to(0.7, **{fk: foot(dx=0.10, dz=0.07)})
+    c.to(0.7, **{fk: foot()})
+    # side step, out on the diagonal and back
+    c.to(0.8, **{fk: foot(dx=0.03, dy=out * 0.06, dz=0.07, yaw=out * 0.1), side: WONG_MID})
+    c.to(0.7, 0.8, z=-0.10, **{fk: foot(dx=0.05, dy=out * 0.11, yaw=out * 0.2), other: WONG_LOW})
+    c.to(0.8, z=-0.06, **{fk: foot(dx=0.03, dy=out * 0.06, dz=0.07, yaw=out * 0.1)})
+    # toe touch in front, weight stays on the back foot, then two light taps
+    c.to(0.9, 1.5, z=-0.11, **{fk: foot(dx=0.14, dz=0.045, pitch=0.35), side: CHEST, other: WONG_HIGH})
+    for _ in range(2):
+      c.to(0.4, **{fk: foot(dx=0.14, dz=0.09, pitch=0.2)})
+      c.to(0.4, 0.2, **{fk: foot(dx=0.14, dz=0.045, pitch=0.35)})
+    c.to(0.6, **{fk: foot(dx=0.08, dz=0.07)})
+    c.to(0.7, **{fk: foot()})
+    c.to(1.2, 0.2, weight=0.0, l=WONG_LOW, r=WONG_LOW)
+  c.to(1.5, 0.5, l=REST, r=REST, z=0.0)
+  return c
+
+
+def kick_back():
+  """Push off behind with the ball of the foot, then fold the shin up behind."""
+  c = Clip().to(1.0, 0.3, z=-0.05, l=WONG_MID, r=WONG_LOW)
+  for side, other, w in (("r", "l", 1.0), ("l", "r", -1.0), ("r", "l", 1.0), ("l", "r", -1.0)):
+    fk, out = side + "f", (-1.0 if side == "r" else 1.0)
+    c.to(1.8, weight=w, z=-0.08, pitch=0.05)
+    c.to(0.7, **{fk: foot(dx=-0.16, dz=0.08, pitch=0.3)})
+    c.to(0.5, 0.2, **{fk: foot(dx=-0.18, dz=0.045, pitch=0.4)})   # kra thung
+    c.to(0.9, 1.5, z=-0.05, pitch=0.12,
+         **{fk: foot(dx=-0.24, dy=out * 0.04, dz=0.25, pitch=0.9), other: WONG_HIGH, side: BACK})
+    c.to(1.0, **{fk: foot(dx=-0.10, dz=0.07, pitch=0.2)})
+    c.to(0.8, **{fk: foot()}, pitch=0.0)
+    c.to(1.2, 0.2, weight=0.0, z=-0.04, l=WONG_LOW, r=WONG_MID)
+  c.to(1.5, 0.5, l=REST, r=REST, z=0.0)
+  return c
+
+
+def quick_feet():
+  """Quick small alternating steps in place, in bent knees, at two tempos."""
+  c = Clip().to(1.0, 0.5, z=-0.10, l=WONG_LOW, r=WONG_LOW)
+  for beat, arms in ((0.35, (WONG_MID, WONG_LOW)), (0.25, (FRONT, WONG_HIGH)),
+                     (0.35, (WONG_LOW, WONG_MID)), (0.25, (WONG_HIGH, FRONT))):
+    c.to(1.5, 0.5, l=arms[0], r=arms[1], weight=0.0)
+    for _ in range(8):
+      for fk, w in (("lf", -0.55), ("rf", 0.55)):
+        c.to(beat / 2, weight=w, **{fk: foot(dz=0.04, pitch=0.15)})
+        c.to(beat / 2, **{fk: foot()})
+    c.to(0.6, 0.6, weight=0.0)
+  c.to(1.5, 0.5, l=REST, r=REST, z=0.0)
+  return c
+
+
 CLIPS = {"thai_slow_arms": slow_arms, "thai_deep_knee": deep_knee,
          "thai_single_leg": single_leg, "thai_cross_leg": cross_leg,
-         "thai_long_hold": long_hold}
+         "thai_long_hold": long_hold, "thai_step_tap": step_tap,
+         "thai_kick_back": kick_back, "thai_quick_feet": quick_feet}
 
 
 def solve(model, clip):
