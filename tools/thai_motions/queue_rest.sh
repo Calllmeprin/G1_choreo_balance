@@ -24,6 +24,8 @@ run() {  # $1 tag, $2 clip name, $3 iters, $4 init ckpt ("" = scratch), rest = e
   screen_run "$RUN" &
 }
 
+INIT=$(sed -n 's/^INIT=//p' tools/thai_motions/queue.sh); INIT=${INIT/\$HOME/$HOME}
+[[ -f $INIT ]] || { note "init checkpoint missing: $INIT"; exit 1; }
 run single_leg_feet single_leg 1500 "$INIT" FEET_Z_TERM=0.12
 run cross_leg cross_leg 1500 "$INIT"
 wait
