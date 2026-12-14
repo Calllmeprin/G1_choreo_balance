@@ -45,7 +45,20 @@ if [[ -e $Q/run_assumed80_A_3000 ]] && awk -v s="${s2x:-0}" 'BEGIN{exit !(s < 0.
   run assumed80_A_6000 A "$DANCE" 3000 "$(ck assumed80_A_3000)" RESUME_FULL=1
 fi
 run assumed80_A_medley A "$CLIPS/thai_medley_g1_23.csv" 3000 "" FEET_Z_TERM=0.12 FEET_XY_TERM=0.15
-run step_tap_r2 "" "$CLIPS/thai_step_tap_g1_23.csv" 1500 "$(ck step_tap)" FEET_Z_TERM=0.08 FEET_XY_TERM=0.10
-run kick_back_r2 "" "$CLIPS/thai_kick_back_g1_23.csv" 1500 "$(ck kick_back)" FEET_Z_TERM=0.12 FEET_XY_TERM=0.15
+# Owner-approved swap (00:17): no step_tap / kick_back round 2.
+run assumed80_A_generalist A "$CLIPS/thai_generalist_g1_23.csv" 3000 "" FEET_Z_TERM=0.12 FEET_XY_TERM=0.15
+# latency margin: fine-tune the best dance1 assumed80 model with delay up to 50 ms
+s2x() { sed -n '/^## Nominal/,$p' "$Q/run_$1/report.md" 2>/dev/null | awk -F'|' '$2 ~ /2x/ {print $3+0; exit}'; }
+best=$(for t in assumed80_A_3000 assumed80_A_6000 assumed80_B_3000; do [[ -e $Q/run_$t ]] && echo "$(s2x "$t") $t"; done | sort -g | tail -1 | cut -d' ' -f2)
+if [[ -n $best ]]; then
+  v=${best#assumed80_}; v=${v%%_*}
+  note "latency fine-tune starts from $best"
+  run assumed80_${v}_latency "$v" "$DANCE" 1500 "$(ck "$best")" RESUME_FULL=1 DR_DELAY_MAX_S=0.050
+  X=$HOME/src/G1_choreo_balance-ready/runs/mjcf/g1_23_mjcf/g1_23_scene.xml
+  for t in "$best" "assumed80_${v}_latency"; do
+    [[ -e $Q/run_$t ]] && { echo "== $t"; CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 "$TPY" tools/thai_motions/latency_sweep.py "$Q/run_$t" "$X"; } >> "$Q/latency_sweep.txt" 2>&1 &
+  done
+fi
 run assumed80_B_medley B "$CLIPS/thai_medley_g1_23.csv" 3000 "" FEET_Z_TERM=0.12 FEET_XY_TERM=0.15
+wait
 note "night queue finished"
