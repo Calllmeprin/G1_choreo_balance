@@ -8,6 +8,11 @@ Reads two environment variables, both optional:
   PUSH_MULT=1.5                 scale training push strength (as pypush.sh)
   RESUME_FULL=1                 on --resume_path also load the critic (auto-resume
                                 of the same run; set by new_clip.sh, not by hand)
+  FEET_Z_TERM=0.12              opt-in: also end a training episode when a
+                                FOOT is this far (m) off the reference height.
+                                The task's 0.25 m lets a policy keep both feet
+                                down in slow single-leg poses and still survive.
+                                Hands and eval keep the task's 0.25 m.
 
 With neither set this is exactly `python -m mujoco_playground.rl.rsl_rl.train`.
 Everything is patched in memory; the Playground checkout is never edited.
@@ -62,7 +67,23 @@ def main() -> None:
 
     runners.OnPolicyRunner.load = _load_full
 
-  # --- 4) Hand over to Playground's trainer with the original flags. ---
+  # --- 4) FEET_Z_TERM: tighter foot-height termination, opt-in, training only.
+  #     ee body order in the task is (left foot, right foot, hands...). ---
+  if os.environ.get("FEET_Z_TERM"):
+    from mujoco_playground.tasks.whole_body.tracking import mdp  # pylint: disable=g-import-not-at-top
+    feet_thr = float(os.environ["FEET_Z_TERM"])
+
+    def _feet_term(f, threshold: float, body_indexes: list[int]):
+      error = (f["motion/body_pos_relative"][:, body_indexes, -1]
+               - f["motion/body_pos_robot"][:, body_indexes, -1]).abs()
+      failed = ((error > threshold).any(dim=-1)
+                | (error[:, :2] > feet_thr).any(dim=-1))
+      return mdp._bool_to_termination(failed)  # pylint: disable=protected-access
+
+    mdp.termination_bad_motion_body_pos_z_only = _feet_term
+    print(f"[train_hooks] foot z termination {feet_thr} m", flush=True)
+
+  # --- 5) Hand over to Playground's trainer with the original flags. ---
   sys.argv = ["train"] + sys.argv[1:]
   runpy.run_module("mujoco_playground.rl.rsl_rl.train", run_name="__main__",
                    alter_sys=True)
