@@ -16,6 +16,9 @@ Reads two environment variables, both optional:
   FEET_XY_TERM=0.15             opt-in: same for horizontal FOOT position (m,
                                 2D, anchor-relative). The task has no such
                                 termination, so a crossed step can be skipped.
+  FEET_GAP_TERM=0.09            opt-in: same for the left-minus-right foot
+                                vector (xy). XY alone lets the error split over
+                                both feet, so a 4 cm crossing was never forced.
 
 With neither set this is exactly `python -m mujoco_playground.rl.rsl_rl.train`.
 Everything is patched in memory; the Playground checkout is never edited.
@@ -72,10 +75,11 @@ def main() -> None:
 
   # --- 4) FEET_Z_TERM: tighter foot-height termination, opt-in, training only.
   #     ee body order in the task is (left foot, right foot, hands...). ---
-  if os.environ.get("FEET_Z_TERM") or os.environ.get("FEET_XY_TERM"):
+  if any(os.environ.get(k) for k in ("FEET_Z_TERM", "FEET_XY_TERM", "FEET_GAP_TERM")):
     from mujoco_playground.tasks.whole_body.tracking import mdp  # pylint: disable=g-import-not-at-top
     feet_thr = float(os.environ.get("FEET_Z_TERM") or "inf")
     xy_thr = float(os.environ.get("FEET_XY_TERM") or "inf")
+    gap_thr = float(os.environ.get("FEET_GAP_TERM") or "inf")
 
     def _feet_term(f, threshold: float, body_indexes: list[int]):
       error = (f["motion/body_pos_relative"][:, body_indexes, -1]
@@ -85,10 +89,11 @@ def main() -> None:
       xy = (f["motion/body_pos_relative"][:, body_indexes[:2], :2]
             - f["motion/body_pos_robot"][:, body_indexes[:2], :2])
       failed = failed | (xy.norm(dim=-1) > xy_thr).any(dim=-1)
+      failed = failed | ((xy[:, 0] - xy[:, 1]).norm(dim=-1) > gap_thr)
       return mdp._bool_to_termination(failed)  # pylint: disable=protected-access
 
     mdp.termination_bad_motion_body_pos_z_only = _feet_term
-    print(f"[train_hooks] foot termination z {feet_thr} m, xy {xy_thr} m", flush=True)
+    print(f"[train_hooks] foot termination z {feet_thr} m, xy {xy_thr} m, gap {gap_thr} m", flush=True)
 
   # --- 5) Hand over to Playground's trainer with the original flags. ---
   sys.argv = ["train"] + sys.argv[1:]
