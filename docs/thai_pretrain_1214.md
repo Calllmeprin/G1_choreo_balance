@@ -95,3 +95,24 @@ self-checks that the action is unchanged when the matched inputs are equal and d
   It loses the reference and state-estimation inputs it relied on. A target with a reference term that the
   source never saw starts with zero weight on it and has to learn it.
 - Whether it trains faster than from scratch is being measured (run `assumed80_B_warm`); do not assume it.
+
+## Night run, 15 Dec: GUESSED 80-input layouts (from scratch unless said; not the organizers' spec)
+A = joint pos, joint vel, last action, gyro, gravity, phase (77). B = joint pos, joint vel, reference joint pos,
+gyro, gravity (75). Survival n=64 at 0x/1x/2x push. "reach" = share of the reference foot displacement
+performed (`tools/thai_motions/pose_check.py`; model_7200 on dance1 scores 0.77).
+
+| run | iters | minutes | survival | reach |
+|---|---:|---:|---|---:|
+| assumed80_A dance1 | 3000 | 53 | 100 / 100 / 100 | 0.14 |
+| assumed80_B dance1 | 3000 | 53 | 100 / 98 / 80 | 0.23 |
+| A latency fine-tune (0-50 ms) | +1500 | 29 | 100 / 100 / 98 | 0.14 |
+| B warm from converted model_7200 | 1500 | 29 | 100 / 44 / 2 | 0.20 |
+| A medley (179 s clip) | 3000 | 67 | 0 (falls at 25 s without push) | - |
+| B medley | 3000 | 66 | 0 (falls at 81 s) | - |
+| A generalist (169 s) | 3000 | 65 | 0 (falls at 101 s) | - |
+
+- Latency, 20 seeds with 1x pushes at 0/20/35/40/50 ms: A 20/20 everywhere; fine-tuned A 19/20 at 50 ms.
+- **Survival here does not mean the dance is performed:** the guessed-layout policies hardly move their feet.
+- One hour is not enough for a three-minute clip from scratch.
+- The converted-checkpoint warm start loads and trains, but showed no clear gain (one run, one seed).
+- Not run for these: 30-seed safety gate, eval matrix.

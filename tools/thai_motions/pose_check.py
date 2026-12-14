@@ -30,9 +30,12 @@ def score(got, want, min_move=0.05):
 def main(ref, onnx, xml, min_move="0.05"):
   prof = yaml.safe_load(open(ROOT / "robots/profiles/g1_23.yaml"))
   cfg = config.load_config([], [], profile="ness")
+  spec = Path(ref).parent / "obs_spec_train.json"  # KIT_SPEC run: give policy_train_layout.onnx
   s = sim.make_session(onnx)
+  terms = (sim.obs_terms_from_train_spec(str(spec), 23) if spec.exists()
+           else sim.pick_obs_terms(prof, int(s.get_inputs()[0].shape[1])))
   a = sim.Assets(profile=prof, train_xml=xml, official_xml=None, motion=sim.load_motion(ref, 23),
-                 onnx_path=onnx, obs_terms=sim.pick_obs_terms(prof, int(s.get_inputs()[0].shape[1])),
+                 onnx_path=onnx, obs_terms=terms,
                  train_body_names=sim.train_body_names(xml))
   log = sim.rollout(a, cfg, "nominal", cfg["scenarios"]["nominal"], 0, s)
   m = mujoco.MjModel.from_xml_path(xml)
