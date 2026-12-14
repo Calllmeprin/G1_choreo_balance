@@ -80,3 +80,18 @@ widths needs input-layer surgery, which is not written.
 ## Verified / not verified
 Verified in sim: clip lint, training runs, survival, safety screen, matrix, foot lift and crossing.
 Not verified: organizers' runner.py, 80-input export, scoring formula, anything on a real robot.
+
+## Warm start into another input layout (`tools/adapt_obs_ckpt.py`)
+```bash
+~/mujoco_playground/.venv/bin/python tools/adapt_obs_ckpt.py --ckpt model_7200.pt --src default \
+    --dst robots/kits/<organizer>.yaml --out warm.pt
+KIT_SPEC=robots/kits/<organizer>.yaml pipeline/new_clip.sh clip.csv 1500 warm.pt
+```
+It matches input columns by quantity, keeps their weights and statistics, zero-initialises new ones, and
+self-checks that the action is unchanged when the matched inputs are equal and dropped ones sit at their mean.
+- Matching is by term name and joint order **of our training layout**; the organizers' order, scales and
+  defaults are handled by the export adapter, not here.
+- Without fine-tuning it is not usable: model_7200 rewritten to assumed80_A or _B falls after 2.6 s / 1.8 s.
+  It loses the reference and state-estimation inputs it relied on. A target with a reference term that the
+  source never saw starts with zero weight on it and has to learn it.
+- Whether it trains faster than from scratch is being measured (run `assumed80_B_warm`); do not assume it.

@@ -59,6 +59,8 @@ if [[ -n $best ]]; then
     [[ -e $Q/run_$t ]] && { echo "== $t"; CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 "$TPY" tools/thai_motions/latency_sweep.py "$Q/run_$t" "$X"; } >> "$Q/latency_sweep.txt" 2>&1 &
   done
 fi
+# does adapt_obs_ckpt.py help? compare with assumed80_B (scratch) at 1500 iters
+run assumed80_B_warm B "$DANCE" 1500 "$Q/warm/model_7200_as_assumed80_B.pt"
 run assumed80_B_medley B "$CLIPS/thai_medley_g1_23.csv" 3000 "" FEET_Z_TERM=0.12 FEET_XY_TERM=0.15
 wait
 note "night queue finished"
