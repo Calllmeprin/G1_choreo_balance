@@ -153,8 +153,28 @@ def long_hold():
   return c
 
 
+def cross_leg():
+  """Step one foot across in front of the other, hold, step back; both sides."""
+  c = Clip().to(1.0, 0.3, z=-0.05, l=WONG_MID, r=WONG_LOW)
+  for side, other, w in (("l", "r", -1.0), ("r", "l", 1.0)):
+    fk, inward = side + "f", (-1.0 if side == "l" else 1.0)
+    across = foot(dx=0.24, dy=inward * 0.28)
+    c.to(2.0, weight=w, z=-0.07)
+    c.to(1.2, **{fk: foot(dx=0.24, dy=inward * 0.04, dz=0.09)})
+    c.to(1.2, **{fk: across, side: WONG_HIGH, other: FRONT})
+    c.to(2.0, 3.0, weight=0.0, z=-0.11)
+    c.to(1.5, 1.0, weight=-0.5 * w, **{side: SIDE, other: WONG_HIGH})
+    c.to(2.0, weight=w, z=-0.07)
+    c.to(1.2, **{fk: foot(dx=0.24, dy=inward * 0.04, dz=0.09)})
+    c.to(1.2, **{fk: foot(), side: WONG_LOW, other: WONG_MID})
+    c.to(1.5, 0.3, weight=0.0, z=-0.05)
+  c.to(1.5, 0.5, l=REST, r=REST, z=0.0)
+  return c
+
+
 CLIPS = {"thai_slow_arms": slow_arms, "thai_deep_knee": deep_knee,
-         "thai_single_leg": single_leg, "thai_long_hold": long_hold}
+         "thai_single_leg": single_leg, "thai_cross_leg": cross_leg,
+         "thai_long_hold": long_hold}
 
 
 def solve(model, clip):
