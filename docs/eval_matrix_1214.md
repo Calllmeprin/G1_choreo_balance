@@ -31,3 +31,7 @@ The organizers' formula is not known. Change it with `--score file.json`.
 ## Not covered
 Organizer runner.py, 80-input layout (use `--obs_spec` with a kit-layout export), yaw offset, bumps,
 real robot. The matrix uses our fall rules, not the organizers'.
+
+## Later the same day
+The table above is the first pass. Results for all runs are in `docs/thai_pretrain_1214.md`.
+Slope cells tilt the floor; an earlier version had no effect because MuJoCo ignored the new geom quat.
