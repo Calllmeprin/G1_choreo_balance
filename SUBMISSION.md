@@ -23,7 +23,7 @@ Everything measured here is simulation only (MuJoCo on CPU). No real-robot resul
 ## How to run the policy
 
 ```bash
-pip install numpy onnxruntime pyyaml mujoco        # versions: env_lock/ and cloud/requirements/
+pip install numpy onnxruntime pyyaml mujoco        # versions: env_lock/ and cloud/requirements/ (opset 18 needs onnxruntime >= 1.14)
 python tools/validate_onnx.py --onnx policy.onnx --robot g1_23     # shapes, finite, deterministic, CPU latency
 ```
 
@@ -54,20 +54,21 @@ Related tools in `tools/safety/`:
 - `check_motion.py`: self-collision and joint range of a reference clip.
 See `tools/safety/README.md` for options.
 
-## State of the candidates (our gate, 11 Dec 2026, all simulation)
+## State of the candidates (our gate, 14 Dec 2026, all simulation)
 
-| Policy | push 1x / 2x survival | latency survived | gate verdict | main reason |
-|---|---|---|---|---|
-| G1-23 dance, smooth r0.25 | 5/5 / 5/5 | at least 40 ms | FAIL | `mass_heavy` ankle roll margin -0.042 rad vs limit -0.04 (borderline, one seed) |
-| R1-24 dance, smooth r0.25 | 5/5 / 5/5 | 35 ms, falls at 40 ms | FAIL | `official_stage` torso drift 0.67 m (limit 0.5) |
-| R1-26 dance, warm start | 5/5 / 5/5 | falls at 35 ms | FAIL | `official_stage` drift 0.55 m; `stage_dr` drift 1.44 m |
+| Policy (dance1) | `ness` profile, 30 seeds | `prince` profile, 30 seeds |
+|---|---|---|
+| G1 23-DoF, model_7200 | FAIL: one check, `clip_targets` action rate 1.33 (limit 1.2); survival 30/30 | PASS |
+| R1 24-DoF, model_8600 | PASS | PASS |
+| R1 26-DoF, model_11900 | PASS | PASS |
 
-Details: the team folder `hackathon/safety_check/results_merged/update2_1211/` (not in this repository).
-A FAIL here is a flag to look at, not proof that the policy fails the organizers' evaluation, whose criteria we do not know yet.
+The thresholds are our own. These policies take our observation layout; the organizers' layout needs a new training run.
+They were trained on LAFAN1 motion (CC BY-NC-ND 4.0), so weights and motion files are not in this repository.
+ONNX files are opset 18; `validate_onnx.py` passed for the G1 file in a fresh virtual environment with onnxruntime 1.32.
 
 ## Known limits and open questions
 
-- Policies were trained with no action delay; behavior beyond 35 to 40 ms of latency is not covered.
+- The policies above were trained with 0 to 40 ms of randomized action delay; longer latency is not covered.
 - Policies are tied to the reference clip they were trained on; a new clip needs a new training run (`pipeline/new_clip.sh`).
 - The 29 to 23 DoF motion conversion either drops columns or uses IK; IK matches the source much better (torso error about 0 deg against 4 to 15 deg).
 - Unknown until 15 Dec: robot choice, observation layout, default pose, gains, evaluation latency, MuJoCo version, submission format.
