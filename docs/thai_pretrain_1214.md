@@ -116,3 +116,13 @@ performed (`tools/thai_motions/pose_check.py`; model_7200 on dance1 scores 0.77)
 - One hour is not enough for a three-minute clip from scratch.
 - The converted-checkpoint warm start loads and trains, but showed no clear gain (one run, one seed).
 - Not run for these: 30-seed safety gate, eval matrix.
+
+## Day run, 15 Dec: foot terminations on guessed layout B
+`FEET_Z_TERM=0.12 FEET_XY_TERM=0.15`, from scratch. The real interface (80 obs, 23 actions, 40 Hz) arrived
+the same morning, so these layouts are obsolete; only the training lesson carries over.
+
+| run | iters | reach | note |
+|---|---:|---:|---|
+| B dance1, no foot terms (night) | 3000 | 0.23 | survives |
+| B dance1 + foot terms | 3000 | 0.45 | falls in the pose rollout |
+| B deep_knee + foot terms | 2500 | 0.80 | no fall in the pose rollout, median foot error 4.7 cm |
