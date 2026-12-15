@@ -89,7 +89,9 @@ class Ranges:
   link_mass_scale: tuple[float, float] = (0.9, 1.1)
   torso_added_mass_kg: tuple[float, float] = (-1.0, 3.0)
   joint_frictionloss_nm: tuple[float, float] = (0.0, 0.2)
-  foot_friction: tuple[float, float] = (0.2, 1.25)
+  # DR_FOOT_FRICTION="0.2,0.7" weights a run toward slippery floors (nominal 0.6).
+  foot_friction: tuple[float, float] = tuple(
+      float(x) for x in os.environ.get("DR_FOOT_FRICTION", "0.2,1.25").split(","))
   obs_noise_mult: float = 1.5
   lpf_alpha: float = 0.5
   action_rate_weight_mult: float = 5.0

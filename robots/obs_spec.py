@@ -79,6 +79,8 @@ TERMS: dict[str, dict[str, Any]] = {
                       "desc": "ref joint positions (absolute)"},
     "ref_joint_vel": {"size": "nj", "joint_blocks": 1, "se": False,
                       "desc": "ref joint velocities"},
+    "phase": {"size": 2, "joint_blocks": 0, "se": False,
+              "desc": "sin, cos of 2*pi*step/clip_steps"},
     "joint_pos_abs": {"size": "nj", "joint_blocks": 1, "se": False,
                       "desc": "q (absolute)"},
 }
@@ -109,6 +111,7 @@ ALIASES: dict[str, str] = {
     "ref_dof_pos": "ref_joint_pos", "target_joint_pos": "ref_joint_pos",
     "ref_joint_vel": "ref_joint_vel", "motion_joint_vel": "ref_joint_vel",
     "ref_dof_vel": "ref_joint_vel",
+    "phase": "phase",
     "joint_pos_abs": "joint_pos_abs", "qpos": "joint_pos_abs", "dof_pos_abs": "joint_pos_abs",
 }
 

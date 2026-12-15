@@ -1,0 +1,18 @@
+# assumed80_A: a GUESS at the organizers' layout, NOT their spec. Do not submit.
+robot: Unitree G1 23-DoF (assumed80_A)
+our_robot: g1_23
+num_joints: 23
+control_hz: 50
+action: {dim: 23, type: joint_position_offset}
+observations:
+  - {name: joint_pos, dim: 23}
+  - {name: joint_vel, dim: 23}
+  - {name: last_action, dim: 23}
+  - {name: base_ang_vel, dim: 3}
+  - {name: projected_gravity, dim: 3}
+  - {name: phase, dim: 2}
+obs_dim: 77
+onnx:
+  file_name: policy.onnx
+  inputs: [{name: obs, dtype: float32, shape: [1, 77]}]
+  outputs: [{name: actions, dtype: float32, shape: [1, 23]}]
